@@ -104,6 +104,8 @@ fun HomeScreen(
     downloads: Map<String, DownloadTaskState>,
     connectionState: ConnectionState,
     allowedUserId: Long,
+    batteryBannerDismissed: Boolean,
+    onDismissBatteryBanner: () -> Unit,
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
     onPauseDownload: (String) -> Unit,
     onPlayMedia: (ForwardedMediaItem) -> Unit,
@@ -116,7 +118,6 @@ fun HomeScreen(
     var isIgnoringBattery by rememberSaveable {
         mutableStateOf(isIgnoringBatteryOptimizations(context))
     }
-    var bannerDismissed by rememberSaveable { mutableStateOf(false) }
     var selectedFilter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
 
     DisposableEffect(lifecycleOwner) {
@@ -192,7 +193,7 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (!isIgnoringBattery && !bannerDismissed) {
+            if (!isIgnoringBattery && !batteryBannerDismissed) {
                 BatteryOptimizationBanner(
                     onRequestIgnore = {
                         val intent = Intent(
@@ -201,7 +202,7 @@ fun HomeScreen(
                         )
                         context.startActivity(intent)
                     },
-                    onDismiss = { bannerDismissed = true },
+                    onDismiss = onDismissBatteryBanner,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                 )
             }

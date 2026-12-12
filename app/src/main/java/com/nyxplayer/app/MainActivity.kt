@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
                     .collectAsStateWithLifecycle()
                 val downloads by app.chunkDownloadManager.downloads
                     .collectAsStateWithLifecycle()
+                val batteryBannerDismissed by app.credentialsRepository.batteryBannerDismissedFlow
+                    .collectAsStateWithLifecycle(initialValue = true)
                 val scope = rememberCoroutineScope()
 
                 var isShowingSettings by rememberSaveable { mutableStateOf(false) }
@@ -169,6 +171,10 @@ class MainActivity : ComponentActivity() {
                                     downloads = downloads,
                                     connectionState = connectionState,
                                     allowedUserId = loadState.credentials.allowedUserId,
+                                    batteryBannerDismissed = batteryBannerDismissed,
+                                    onDismissBatteryBanner = {
+                                        scope.launch { app.dismissBatteryBanner() }
+                                    },
                                     onStartOrResumeDownload = { item -> app.startOrResumeDownload(item) },
                                     onPauseDownload = { itemKey -> app.pauseDownload(itemKey) },
                                     onPlayMedia = { item -> activePlayerItemKey = item.itemKey },

@@ -92,4 +92,8 @@ class NyxApplication : Application() {
         credentialsRepository.clearCredentials()
         tdlibManager.disconnectAndClear()
     }
+
+    suspend fun dismissBatteryBanner() {
+        credentialsRepository.setBatteryBannerDismissed(true)
+    }
 }

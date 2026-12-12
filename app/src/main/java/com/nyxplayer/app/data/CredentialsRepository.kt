@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -77,6 +78,24 @@ class CredentialsRepository(context: Context) {
         }
     }
 
+    val batteryBannerDismissedFlow: Flow<Boolean> = appContext.credentialsDataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { preferences ->
+            preferences[KEY_BATTERY_BANNER_DISMISSED] ?: false
+        }
+
+    suspend fun setBatteryBannerDismissed(dismissed: Boolean) {
+        appContext.credentialsDataStore.edit { preferences ->
+            preferences[KEY_BATTERY_BANNER_DISMISSED] = dismissed
+        }
+    }
+
     suspend fun saveCredentials(credentials: UserCredentials) {
         val encoded = withContext(Dispatchers.IO) {
             val plaintext = serializeCredentials(credentials).toByteArray(Charsets.UTF_8)
@@ -112,6 +131,7 @@ class CredentialsRepository(context: Context) {
         private const val MASTER_KEY_URI = "android-keystore://nyx_credentials_master_key"
         private val ASSOCIATED_DATA = "nyxplayer_credentials_v1".toByteArray(Charsets.UTF_8)
         private val KEY_CREDENTIALS_BLOB = stringPreferencesKey("credentials_blob")
+        private val KEY_BATTERY_BANNER_DISMISSED = booleanPreferencesKey("battery_banner_dismissed")
 
         internal fun serializeCredentials(credentials: UserCredentials): String {
             val props = Properties().apply {
