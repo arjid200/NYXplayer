@@ -113,6 +113,7 @@ private enum class CatalogFilter(val label: String) {
 fun HomeScreen(
     mediaItems: List<ForwardedMediaItem>,
     localFiles: List<LocalMediaFile>,
+    folderLabel: String,
     downloads: Map<String, DownloadTaskState>,
     connectionState: ConnectionState,
     allowedUserId: Long,
@@ -540,6 +541,7 @@ fun HomeScreen(
                                     ) { local ->
                                         LocalFileManageCard(
                                             local = local,
+                                            folderLabel = folderLabel,
                                             onPlay = { onPlayLocalFile(local) },
                                             onRename = {
                                                 onRenameLocalFile(local.mediaStoreUri, local.displayName)
@@ -565,6 +567,7 @@ fun HomeScreen(
     if (selectedDetailsEntry != null) {
         MediaDetailsSheet(
             entry = selectedDetailsEntry,
+            folderLabel = folderLabel,
             downloads = downloads,
             onDismiss = { selectedDetailsEntryKey = null },
             onStartOrResumeDownload = onStartOrResumeDownload,
@@ -583,6 +586,7 @@ fun HomeScreen(
 @Composable
 private fun LocalFileManageCard(
     local: LocalMediaFile,
+    folderLabel: String,
     onPlay: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
@@ -606,7 +610,7 @@ private fun LocalFileManageCard(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "${formatFileSize(local.sizeBytes)} • Downloads/NyxPlayer",
+                text = "${formatFileSize(local.sizeBytes)} • $folderLabel",
                 style = NyxTextStyles.TabularMono.copy(
                     fontSize = MaterialTheme.typography.labelSmall.fontSize,
                     color = CinemaEmerald

@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Button
@@ -80,6 +83,10 @@ import java.io.File
 fun SettingsScreen(
     credentials: UserCredentials,
     connectionState: ConnectionState,
+    currentFolderLabel: String,
+    isCustomFolder: Boolean,
+    onSelectFolder: (Uri) -> Unit,
+    onResetFolder: () -> Unit,
     onBack: () -> Unit,
     onEditKeys: () -> Unit,
     onResetDatabase: () -> Unit,
@@ -87,6 +94,20 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            onSelectFolder(treeUri)
+        }
+    }
 
     var isIgnoringBattery by remember {
         mutableStateOf(
@@ -428,6 +449,95 @@ fun SettingsScreen(
                             color = if (isIgnoringBattery) NyxColors.OnTertiaryContainer else Color.White,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
+                    }
+                }
+            }
+
+            // App Library & Download Folder Card
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = NyxColors.SurfaceContainer),
+                border = BorderStroke(1.dp, NyxColors.OutlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = NyxColors.PrimaryContainer,
+                            border = BorderStroke(1.dp, NyxColors.CobaltBright.copy(alpha = 0.4f)),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    tint = NyxColors.CobaltSoft,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "App Library Folder",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NyxColors.TextPrimary
+                            )
+                            Text(
+                                text = currentFolderLabel,
+                                style = NyxTextStyles.TabularMono.copy(
+                                    fontSize = MaterialTheme.typography.bodySmall.fontSize,
+                                    color = NyxColors.AzureBright
+                                )
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "All downloads, renames, deletes, and library sync happen inside this folder.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NyxColors.TextSecondary
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { folderPickerLauncher.launch(null) },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, NyxColors.CobaltBright.copy(alpha = 0.5f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                tint = NyxColors.AzureBright,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Choose Folder", color = NyxColors.TextPrimary)
+                        }
+
+                        if (isCustomFolder) {
+                            OutlinedButton(
+                                onClick = onResetFolder,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, NyxColors.OutlineVariant)
+                            ) {
+                                Text("Reset Default", color = NyxColors.TextSecondary)
+                            }
+                        }
                     }
                 }
             }

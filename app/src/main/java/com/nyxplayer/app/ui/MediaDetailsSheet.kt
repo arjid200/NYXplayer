@@ -88,6 +88,7 @@ internal val CinemaErrorRed = Color(0xFFEF4444)
 @Composable
 fun MediaDetailsSheet(
     entry: MediaLibraryEntry,
+    folderLabel: String,
     downloads: Map<String, DownloadTaskState>,
     onDismiss: () -> Unit,
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
@@ -120,6 +121,7 @@ fun MediaDetailsSheet(
                 is MovieEntry -> {
                     MovieDetailsContent(
                         movie = entry,
+                        folderLabel = folderLabel,
                         taskState = downloads[entry.item.itemKey],
                         onClose = onDismiss,
                         onStartOrResume = { onStartOrResumeDownload(entry.item) },
@@ -256,6 +258,7 @@ private fun DetailsBackdropHeader(
 @Composable
 private fun MovieDetailsContent(
     movie: MovieEntry,
+    folderLabel: String,
     taskState: DownloadTaskState?,
     onClose: () -> Unit,
     onStartOrResume: () -> Unit,
@@ -491,7 +494,7 @@ private fun MovieDetailsContent(
                 HorizontalDivider(color = CinemaHairline)
                 MetadataLine("Forwarded", EtaFormatter.formatEpochDateTime(item.receivedAtEpochSec))
                 HorizontalDivider(color = CinemaHairline)
-                MetadataLine("Storage Destination", "Downloads/NyxPlayer")
+                MetadataLine("Storage Destination", folderLabel)
                 HorizontalDivider(color = CinemaHairline)
                 val statusLabel = when (status) {
                     is DownloadStatus.Idle -> "Ready"

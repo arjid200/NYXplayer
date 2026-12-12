@@ -1,6 +1,7 @@
 package com.nyxplayer.app
 
 import android.app.Application
+import android.net.Uri
 import androidx.media3.exoplayer.ExoPlayer
 import com.nyxplayer.app.data.CredentialsRepository
 import com.nyxplayer.app.data.UserCredentials
@@ -68,6 +69,15 @@ class NyxApplication : Application() {
             localLibraryManager.scanLibrary()
         }
 
+        credentialsRepository.libraryFolderUriFlow
+            .distinctUntilChanged()
+            .onEach { uriString ->
+                val uri = uriString?.let { Uri.parse(it) }
+                localLibraryManager.setCustomFolderUri(uri)
+                localLibraryManager.scanLibrary()
+            }
+            .launchIn(appScope)
+
         credentialsRepository.credentialsFlow
             .distinctUntilChanged()
             .onEach { credentials ->
@@ -129,6 +139,12 @@ class NyxApplication : Application() {
     suspend fun resetCredentials() {
         credentialsRepository.clearCredentials()
         tdlibManager.disconnectAndClear()
+    }
+
+    suspend fun setLibraryFolderUri(uri: Uri?) {
+        credentialsRepository.setLibraryFolderUri(uri?.toString())
+        localLibraryManager.setCustomFolderUri(uri)
+        localLibraryManager.scanLibrary()
     }
 
     suspend fun dismissBatteryBanner() {

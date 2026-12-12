@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.nyxplayer.app.storage.LocalLibraryManager
 import com.nyxplayer.app.storage.LocalMediaFile
@@ -620,6 +621,27 @@ class ChunkDownloadManager private constructor(
         outputFileName: String
     ): String {
         val resolver = requireNotNull(appContext).contentResolver
+        val customTree = localLibraryManager?.customFolderUri()
+        if (customTree != null) {
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                customTree,
+                DocumentsContract.getTreeDocumentId(customTree)
+            )
+            val createdUri = DocumentsContract.createDocument(
+                resolver,
+                parentDocUri,
+                item.mimeType.ifBlank { "application/octet-stream" },
+                outputFileName
+            ) ?: throw IllegalStateException("Failed to create file in selected folder: $outputFileName")
+
+            resolver.openOutputStream(createdUri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out, bufferSize = 256 * 1024)
+                }
+            } ?: throw IllegalStateException("Failed to open output stream for $createdUri")
+            return createdUri.toString()
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, outputFileName)

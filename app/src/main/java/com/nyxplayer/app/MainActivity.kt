@@ -69,6 +69,8 @@ class MainActivity : ComponentActivity() {
                     .collectAsStateWithLifecycle()
                 val batteryBannerDismissed by app.credentialsRepository.batteryBannerDismissedFlow
                     .collectAsStateWithLifecycle(initialValue = true)
+                val libraryFolderUri by app.credentialsRepository.libraryFolderUriFlow
+                    .collectAsStateWithLifecycle(initialValue = null)
                 val scope = rememberCoroutineScope()
 
                 var isShowingSettings by rememberSaveable { mutableStateOf(false) }
@@ -261,9 +263,20 @@ class MainActivity : ComponentActivity() {
 
                             isShowingSettings -> {
                                 BackHandler { isShowingSettings = false }
+                                val folderLabel = remember(libraryFolderUri, localFiles) {
+                                    app.localLibraryManager.currentFolderDisplayLabel()
+                                }
                                 SettingsScreen(
                                     credentials = loadState.credentials,
                                     connectionState = connectionState,
+                                    currentFolderLabel = folderLabel,
+                                    isCustomFolder = libraryFolderUri != null,
+                                    onSelectFolder = { uri ->
+                                        scope.launch { app.setLibraryFolderUri(uri) }
+                                    },
+                                    onResetFolder = {
+                                        scope.launch { app.setLibraryFolderUri(null) }
+                                    },
                                     onBack = { isShowingSettings = false },
                                     onEditKeys = { isEditingSettings = true },
                                     onResetDatabase = {
@@ -277,9 +290,13 @@ class MainActivity : ComponentActivity() {
                             }
 
                             else -> {
+                                val folderLabel = remember(libraryFolderUri, localFiles) {
+                                    app.localLibraryManager.currentFolderDisplayLabel()
+                                }
                                 HomeScreen(
                                     mediaItems = mediaItems,
                                     localFiles = localFiles,
+                                    folderLabel = folderLabel,
                                     downloads = downloads,
                                     connectionState = connectionState,
                                     allowedUserId = loadState.credentials.allowedUserId,

@@ -96,6 +96,28 @@ class CredentialsRepository(context: Context) {
         }
     }
 
+    val libraryFolderUriFlow: Flow<String?> = appContext.credentialsDataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { preferences ->
+            preferences[KEY_LIBRARY_FOLDER_URI]?.takeIf { it.isNotBlank() }
+        }
+
+    suspend fun setLibraryFolderUri(uriString: String?) {
+        appContext.credentialsDataStore.edit { preferences ->
+            if (uriString.isNullOrBlank()) {
+                preferences.remove(KEY_LIBRARY_FOLDER_URI)
+            } else {
+                preferences[KEY_LIBRARY_FOLDER_URI] = uriString
+            }
+        }
+    }
+
     suspend fun saveCredentials(credentials: UserCredentials) {
         val encoded = withContext(Dispatchers.IO) {
             val plaintext = serializeCredentials(credentials).toByteArray(Charsets.UTF_8)
@@ -132,6 +154,7 @@ class CredentialsRepository(context: Context) {
         private val ASSOCIATED_DATA = "nyxplayer_credentials_v1".toByteArray(Charsets.UTF_8)
         private val KEY_CREDENTIALS_BLOB = stringPreferencesKey("credentials_blob")
         private val KEY_BATTERY_BANNER_DISMISSED = booleanPreferencesKey("battery_banner_dismissed")
+        private val KEY_LIBRARY_FOLDER_URI = stringPreferencesKey("library_folder_uri")
 
         internal fun serializeCredentials(credentials: UserCredentials): String {
             val props = Properties().apply {

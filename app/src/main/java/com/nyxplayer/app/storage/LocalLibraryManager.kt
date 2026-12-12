@@ -8,6 +8,7 @@ import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import kotlinx.coroutines.Dispatchers
@@ -39,8 +40,28 @@ class LocalLibraryManager(context: Context) {
     private val _localFiles = MutableStateFlow<List<LocalMediaFile>>(emptyList())
     val localFiles: StateFlow<List<LocalMediaFile>> = _localFiles.asStateFlow()
 
+    @Volatile
+    private var customTreeUri: Uri? = null
+
+    fun setCustomFolderUri(uri: Uri?) {
+        customTreeUri = uri
+    }
+
+    fun customFolderUri(): Uri? = customTreeUri
+
+    fun currentFolderDisplayLabel(): String {
+        val tree = customTreeUri ?: return "Downloads/NyxPlayer"
+        return runCatching {
+            val docId = DocumentsContract.getTreeDocumentId(tree)
+            docId.substringAfter(':', docId).ifBlank { "Custom Folder" }
+        }.getOrDefault("Custom Folder")
+    }
+
     suspend fun scanLibrary(): List<LocalMediaFile> = withContext(Dispatchers.IO) {
-        val scanned = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val tree = customTreeUri
+        val scanned = if (tree != null) {
+            scanSafTree(tree)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             scanMediaStoreQ()
         } else {
             scanLegacyDirectory()
@@ -85,6 +106,20 @@ class LocalLibraryManager(context: Context) {
             return@withContext FileOpResult.Error("Could not rename file")
         }
 
+        if (uri.authority != MediaStore.AUTHORITY && DocumentsContract.isDocumentUri(appContext, uri)) {
+            return@withContext try {
+                val renamedUri = DocumentsContract.renameDocument(appContext.contentResolver, uri, sanitized)
+                if (renamedUri != null) {
+                    scanLibrary()
+                    FileOpResult.Success
+                } else {
+                    FileOpResult.Error("Could not rename document in selected folder")
+                }
+            } catch (e: Exception) {
+                FileOpResult.Error(e.message ?: "Rename failed")
+            }
+        }
+
         return@withContext try {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, sanitized)
@@ -120,6 +155,20 @@ class LocalLibraryManager(context: Context) {
             return@withContext FileOpResult.Error("Could not delete file")
         }
 
+        if (uri.authority != MediaStore.AUTHORITY && DocumentsContract.isDocumentUri(appContext, uri)) {
+            return@withContext try {
+                val deleted = DocumentsContract.deleteDocument(appContext.contentResolver, uri)
+                if (deleted) {
+                    scanLibrary()
+                    FileOpResult.Success
+                } else {
+                    FileOpResult.Error("Could not delete document in selected folder")
+                }
+            } catch (e: Exception) {
+                FileOpResult.Error(e.message ?: "Delete failed")
+            }
+        }
+
         return@withContext try {
             val deleted = appContext.contentResolver.delete(uri, null, null)
             if (deleted > 0) {
@@ -139,6 +188,50 @@ class LocalLibraryManager(context: Context) {
         } catch (e: Exception) {
             FileOpResult.Error(e.message ?: "Delete failed")
         }
+    }
+
+    private fun scanSafTree(treeUri: Uri): List<LocalMediaFile> {
+        val result = mutableListOf<LocalMediaFile>()
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+            treeUri,
+            DocumentsContract.getTreeDocumentId(treeUri)
+        )
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        runCatching {
+            appContext.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+                val dateCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+
+                while (cursor.moveToNext()) {
+                    val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val docId = cursor.getString(idCol) ?: continue
+                    val name = cursor.getString(nameCol) ?: continue
+                    val size = cursor.getLong(sizeCol)
+                    val modifiedMs = cursor.getLong(dateCol)
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    result.add(
+                        LocalMediaFile(
+                            mediaStoreUri = docUri,
+                            displayName = name,
+                            sizeBytes = size,
+                            dateModifiedSec = modifiedMs / 1000L,
+                            mimeType = mime
+                        )
+                    )
+                }
+            }
+        }
+        return result.sortedByDescending { it.dateModifiedSec }
     }
 
     private fun scanMediaStoreQ(): List<LocalMediaFile> {
