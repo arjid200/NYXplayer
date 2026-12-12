@@ -254,12 +254,14 @@ fun PlayerScreen(
     var gestureScrubDeltaMs by remember { mutableLongStateOf(0L) }
     var isHold2xActive by remember { mutableStateOf(false) }
     var isDraggingGesture by remember { mutableStateOf(false) }
+    var isDismissDragging by remember { mutableStateOf(false) }
     var dismissDragOffsetY by remember { mutableFloatStateOf(0f) }
     val animatedDismissOffsetY by animateFloatAsState(
         targetValue = dismissDragOffsetY,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
         label = "playerDismissOffsetY"
     )
+    val effectiveDismissY = if (isDismissDragging) dismissDragOffsetY else animatedDismissOffsetY
 
     // Immersive system bars
     DisposableEffect(activity) {
@@ -453,8 +455,8 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(AppleTvColors.Background)
             .graphicsLayer {
-                val progress = (animatedDismissOffsetY / 500f).coerceIn(0f, 0.25f)
-                translationY = animatedDismissOffsetY
+                val progress = (effectiveDismissY / 500f).coerceIn(0f, 0.25f)
+                translationY = effectiveDismissY
                 val scale = 1f - progress * 0.5f
                 scaleX = scale
                 scaleY = scale
@@ -494,7 +496,7 @@ fun PlayerScreen(
             .pointerInput(isLocked, exoPlayer, durationMs, videoStageWidthPx, videoStageHeightPx) {
                 if (isLocked) return@pointerInput
                 val touchSlop = viewConfiguration.touchSlop
-                val dismissThresholdPx = with(density) { 110.dp.toPx() }
+                val dismissThresholdPx = minOf(with(density) { 96.dp.toPx() }, videoStageHeightPx * 0.22f)
                 val fullscreenUpThresholdPx = with(density) { 80.dp.toPx() }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -528,7 +530,10 @@ fun PlayerScreen(
                                             scrubStartPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                                             PlayerDragMode.HORIZONTAL_SCRUB
                                         }
-                                        accumDy > 0f && down.position.y < videoStageHeightPx * 0.22f -> {
+                                        accumDy > 0f && (down.position.y < videoStageHeightPx * 0.25f ||
+                                            (down.position.x in (videoStageWidthPx * 0.35f)..(videoStageWidthPx * 0.65f))) -> {
+                                            isDismissDragging = true
+                                            dismissDragOffsetY = accumDy.coerceAtLeast(0f)
                                             PlayerDragMode.DISMISS_PULL
                                         }
                                         down.position.x < videoStageWidthPx * 0.35f -> {
@@ -608,8 +613,10 @@ fun PlayerScreen(
                                 gestureScrubTargetMs = null
                             }
                             PlayerDragMode.DISMISS_PULL -> {
+                                isDismissDragging = false
                                 if (dismissDragOffsetY >= dismissThresholdPx) {
                                     dismissDragOffsetY = 0f
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onBack()
                                 } else {
                                     dismissDragOffsetY = 0f
