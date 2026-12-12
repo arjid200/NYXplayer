@@ -41,9 +41,10 @@ import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import com.nyxplayer.app.storage.LocalLibraryManager
@@ -371,11 +372,33 @@ fun HomeScreen(
                                 item(key = "hero_showcase") {
                                     FeaturedHeroCard(
                                         entry = heroEntry,
+                                        downloads = catalogDownloads,
                                         onStreamNow = {
                                             val playItem = firstPlayableItem(heroEntry)
                                             if (playItem != null) {
                                                 val local = localByKey[playItem.itemKey]?.second
                                                 if (local != null) onPlayLocalFile(local) else onPlayMedia(playItem)
+                                            }
+                                        },
+                                        onDownloadAll = {
+                                            when (heroEntry) {
+                                                is SeriesFolder -> {
+                                                    val remaining = heroEntry.seasons
+                                                        .flatMap { it.episodes }
+                                                        .map { it.item }
+                                                        .filter { catalogDownloads[it.itemKey]?.status !is DownloadStatus.Completed }
+                                                    if (remaining.isNotEmpty()) {
+                                                        onEnqueueBatch(remaining)
+                                                    }
+                                                }
+                                                is MovieEntry -> {
+                                                    val st = catalogDownloads[heroEntry.item.itemKey]?.status
+                                                    if (st is DownloadStatus.Downloading || st is DownloadStatus.FloodWait) {
+                                                        onPauseDownload(heroEntry.item.itemKey)
+                                                    } else if (st !is DownloadStatus.Completed) {
+                                                        onStartOrResumeDownload(heroEntry.item)
+                                                    }
+                                                }
                                             }
                                         },
                                         onOpenDetails = {
@@ -591,10 +614,19 @@ fun HomeScreen(
     }
 }
 
+private data class HeroDownloadAction(
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val tint: Color,
+    val isSaved: Boolean
+)
+
 @Composable
 private fun FeaturedHeroCard(
     entry: MediaLibraryEntry,
+    downloads: Map<String, DownloadTaskState>,
     onStreamNow: () -> Unit,
+    onDownloadAll: () -> Unit,
     onOpenDetails: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -716,11 +748,34 @@ private fun FeaturedHeroCard(
                         Text("Stream Now", fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
 
+                    val heroAction = when (entry) {
+                        is SeriesFolder -> {
+                            val allEps = entry.seasons.flatMap { it.episodes }.map { it.item }
+                            val remainingCount = allEps.count {
+                                downloads[it.itemKey]?.status !is DownloadStatus.Completed
+                            }
+                            if (remainingCount == 0 && allEps.isNotEmpty()) {
+                                HeroDownloadAction("Saved ✓", Icons.Default.CheckCircle, CinemaEmerald, true)
+                            } else {
+                                HeroDownloadAction("Download All", Icons.Default.Download, CinemaCyan, false)
+                            }
+                        }
+                        is MovieEntry -> {
+                            val st = downloads[entry.item.itemKey]?.status
+                            when (st) {
+                                is DownloadStatus.Completed -> HeroDownloadAction("Saved ✓", Icons.Default.CheckCircle, CinemaEmerald, true)
+                                is DownloadStatus.Downloading, is DownloadStatus.FloodWait -> HeroDownloadAction("Pause", Icons.Default.Pause, CinemaCyan, false)
+                                is DownloadStatus.Paused -> HeroDownloadAction("Resume", Icons.Default.Download, CinemaCyan, false)
+                                else -> HeroDownloadAction("Download", Icons.Default.Download, CinemaCyan, false)
+                            }
+                        }
+                    }
+
                     Surface(
-                        onClick = onOpenDetails,
+                        onClick = { if (!heroAction.isSaved) onDownloadAll() else onOpenDetails() },
                         shape = RoundedCornerShape(10.dp),
-                        color = CinemaCardBg.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, CinemaHairline),
+                        color = if (heroAction.isSaved) CinemaEmerald.copy(alpha = 0.16f) else CinemaCardBg.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, if (heroAction.isSaved) CinemaEmerald.copy(alpha = 0.45f) else CinemaHairline),
                         modifier = Modifier
                             .weight(1f)
                             .height(40.dp)
@@ -730,17 +785,17 @@ private fun FeaturedHeroCard(
                             horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Info,
+                                imageVector = heroAction.icon,
                                 contentDescription = null,
-                                tint = CinemaCyan,
+                                tint = heroAction.tint,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Details & Download",
+                                text = heroAction.label,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = CinemaTextPrimary,
+                                color = if (heroAction.isSaved) CinemaEmerald else CinemaTextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
