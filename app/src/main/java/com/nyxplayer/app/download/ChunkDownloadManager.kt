@@ -481,10 +481,15 @@ class ChunkDownloadManager private constructor(
                     break
                 }
 
+                val baselineBytes = maxOf(
+                    currentOffset.get(),
+                    computeReportedDownloadedBytes(initialFile, initialItem.fileSize)
+                )
+                currentOffset.set(baselineBytes)
                 var emaSpeed = 0.0
-                var lastSampleBytes = currentOffset.get()
+                var lastSampleBytes = baselineBytes
                 var lastSampleTimeMs = System.currentTimeMillis()
-                var lastMetaSavedBytes = lastSampleBytes
+                var lastMetaSavedBytes = baselineBytes
 
                 coroutineScope {
                     val watchdogJob = launch {
@@ -540,8 +545,8 @@ class ChunkDownloadManager private constructor(
                                 val dtMs = now - lastSampleTimeMs
                                 if (dtMs >= SPEED_SAMPLE_INTERVAL_MS) {
                                     val deltaBytes = (downloaded - lastSampleBytes).coerceAtLeast(0L)
-                                    emaSpeed = computeEmaSpeed(
-                                        previousEmaBytesPerSec = emaSpeed,
+                                    emaSpeed = computeRampedDisplaySpeed(
+                                        previousDisplayBytesPerSec = emaSpeed,
                                         deltaBytes = deltaBytes,
                                         elapsedMs = dtMs
                                     )
@@ -778,6 +783,18 @@ class ChunkDownloadManager private constructor(
             if (previousEmaBytesPerSec <= 0.0) return instantRate
             val alpha = 1.0 - exp(-dtSeconds / EMA_WINDOW_SECONDS)
             return alpha * instantRate + (1.0 - alpha) * previousEmaBytesPerSec
+        }
+
+        internal fun computeRampedDisplaySpeed(
+            previousDisplayBytesPerSec: Double,
+            deltaBytes: Long,
+            elapsedMs: Long
+        ): Double {
+            if (elapsedMs <= 0L) return previousDisplayBytesPerSec
+            val dtSeconds = elapsedMs / 1000.0
+            val instantRate = deltaBytes.toDouble() / dtSeconds
+            val alpha = 1.0 - exp(-dtSeconds / EMA_WINDOW_SECONDS)
+            return alpha * instantRate + (1.0 - alpha) * previousDisplayBytesPerSec.coerceAtLeast(0.0)
         }
 
         internal fun writeMeta(file: File, meta: DownloadMeta) {

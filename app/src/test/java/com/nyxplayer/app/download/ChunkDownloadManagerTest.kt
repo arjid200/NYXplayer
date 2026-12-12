@@ -42,6 +42,12 @@ class ChunkDownloadManagerTest {
         )
         assertTrue(smoothed in 4_000_000.0..5_000_000.0)
 
+        val step1 = ChunkDownloadManager.computeRampedDisplaySpeed(0.0, 1_500_000L, 250L)
+        val step2 = ChunkDownloadManager.computeRampedDisplaySpeed(step1, 1_500_000L, 250L)
+        val step3 = ChunkDownloadManager.computeRampedDisplaySpeed(step2, 1_500_000L, 250L)
+        assertTrue("Expected smooth upward ramp: $step1 < $step2 < $step3", step1 < step2 && step2 < step3)
+        assertTrue("Expected ramped start below steady 6 MB/s", step1 < 2_000_000.0)
+
         val tempDir = createTempDirectory("nyx_meta_test").toFile()
         try {
             val metaFile = File(tempDir, "sample.meta")
