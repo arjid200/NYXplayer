@@ -405,6 +405,9 @@ class ChunkDownloadManager private constructor(
         targetFileNameOverride: String?
     ) {
         val manager = requireNotNull(tdlibManager)
+        manager.sendRequest(
+            TdApi.SetOption("use_storage_optimizer", TdApi.OptionValueBoolean(false))
+        )
         val key = initialItem.itemKey
         if (!MediaSecurityValidator.isAllowedVideoMetadata(initialItem.fileName, initialItem.mimeType)) {
             updateTask(key, initialItem) {

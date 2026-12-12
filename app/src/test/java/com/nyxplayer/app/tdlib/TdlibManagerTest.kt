@@ -92,6 +92,46 @@ class TdlibManagerTest {
     }
 
     @Test
+    fun resolveNetworkType_mapsWifiMobileRoamingAndOfflineCorrectly() {
+        assertEquals(
+            TdApi.NetworkTypeWiFi::class.java,
+            TdlibManager.resolveNetworkType(
+                hasInternet = true,
+                isWifiOrEthernet = true,
+                isCellular = false,
+                isRoaming = false
+            )::class.java
+        )
+        assertEquals(
+            TdApi.NetworkTypeMobile::class.java,
+            TdlibManager.resolveNetworkType(
+                hasInternet = true,
+                isWifiOrEthernet = false,
+                isCellular = true,
+                isRoaming = false
+            )::class.java
+        )
+        assertEquals(
+            TdApi.NetworkTypeMobileRoaming::class.java,
+            TdlibManager.resolveNetworkType(
+                hasInternet = true,
+                isWifiOrEthernet = false,
+                isCellular = true,
+                isRoaming = true
+            )::class.java
+        )
+        assertEquals(
+            TdApi.NetworkTypeNone::class.java,
+            TdlibManager.resolveNetworkType(
+                hasInternet = false,
+                isWifiOrEthernet = true,
+                isCellular = false,
+                isRoaming = false
+            )::class.java
+        )
+    }
+
+    @Test
     fun extractForwardedMedia_ignoresNonMediaMessages() {
         val message = TdApi.Message().apply {
             id = 103L

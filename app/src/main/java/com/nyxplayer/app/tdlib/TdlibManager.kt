@@ -1,6 +1,9 @@
 package com.nyxplayer.app.tdlib
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.compose.runtime.Immutable
 import com.nyxplayer.app.BuildConfig
@@ -97,8 +100,67 @@ class TdlibManager(context: Context) {
     private val filesDir: File
         get() = File(appContext.cacheDir, "tdlib_files")
 
+    private val connectivityManager: ConnectivityManager? =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            sendCurrentNetworkType()
+        }
+
+        override fun onLost(network: Network) {
+            sendCurrentNetworkType()
+        }
+
+        override fun onCapabilitiesChanged(
+            network: Network,
+            networkCapabilities: NetworkCapabilities
+        ) {
+            sendNetworkType(resolveCapabilitiesToTdNetworkType(networkCapabilities))
+        }
+    }
+
     init {
         configureVerbosity()
+        registerNetworkCallback()
+    }
+
+    private fun registerNetworkCallback() {
+        runCatching {
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+        }
+    }
+
+    private fun sendCurrentNetworkType() {
+        val cm = connectivityManager ?: return
+        val caps = runCatching {
+            cm.getNetworkCapabilities(cm.activeNetwork)
+        }.getOrNull()
+        sendNetworkType(resolveCapabilitiesToTdNetworkType(caps))
+    }
+
+    private fun sendNetworkType(networkType: TdApi.NetworkType) {
+        val activeClient = client ?: return
+        activeClient.send(TdApi.SetNetworkType(networkType)) { /* no-op */ }
+    }
+
+    private fun resolveCapabilitiesToTdNetworkType(
+        capabilities: NetworkCapabilities?
+    ): TdApi.NetworkType {
+        if (capabilities == null) {
+            return TdApi.NetworkTypeNone()
+        }
+        val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val isWifiOrEthernet = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val isCellular = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        val isRoaming = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
+        return resolveNetworkType(
+            hasInternet = hasInternet,
+            isWifiOrEthernet = isWifiOrEthernet,
+            isCellular = isCellular,
+            isRoaming = isRoaming
+        )
     }
 
     fun startOrRestart(credentials: UserCredentials?, wipeDatabase: Boolean = false) {
@@ -285,6 +347,7 @@ class TdlibManager(context: Context) {
             }
         )
         client = newClient
+        sendCurrentNetworkType()
     }
 
     private fun handleUpdate(obj: TdApi.Object, credentials: UserCredentials) {
@@ -388,6 +451,10 @@ class TdlibManager(context: Context) {
 
             is TdApi.AuthorizationStateReady -> {
                 _connectionState.value = ConnectionState.Connected
+                sendCurrentNetworkType()
+                activeClient.send(
+                    TdApi.SetOption("use_storage_optimizer", TdApi.OptionValueBoolean(false))
+                ) { /* no-op */ }
                 loadInitialChatHistory(credentials)
             }
 
@@ -455,6 +522,21 @@ class TdlibManager(context: Context) {
 
         internal fun formatTdError(error: TdApi.Error): String {
             return "TDLib error ${error.code}: ${error.message}"
+        }
+
+        internal fun resolveNetworkType(
+            hasInternet: Boolean,
+            isWifiOrEthernet: Boolean,
+            isCellular: Boolean,
+            isRoaming: Boolean
+        ): TdApi.NetworkType {
+            if (!hasInternet) return TdApi.NetworkTypeNone()
+            return when {
+                isWifiOrEthernet -> TdApi.NetworkTypeWiFi()
+                isCellular && isRoaming -> TdApi.NetworkTypeMobileRoaming()
+                isCellular -> TdApi.NetworkTypeMobile()
+                else -> TdApi.NetworkTypeOther()
+            }
         }
 
         internal fun mergeMediaItems(
