@@ -177,15 +177,32 @@ fun HomeScreen(
                 fileSize = local.sizeBytes,
                 mimeType = local.mimeType,
                 senderUserId = 0L,
-                receivedAtEpochSec = local.dateModifiedSec.toInt()
+                receivedAtEpochSec = local.dateModifiedSec.toInt(),
+                extractedFramePath = local.extractedFramePath
             )
             syntheticMap[syntheticItem.itemKey] = syntheticItem to local
         }
         syntheticMap
     }
 
-    val allCatalogItems = remember(mediaItems, localByKey) {
-        mediaItems + localByKey.values.map { it.first }
+    val allCatalogItems = remember(mediaItems, localFiles, localByKey) {
+        val enrichedMedia = mediaItems.map { item ->
+            if (item.extractedFramePath != null) {
+                item
+            } else {
+                val matchedLocal = LocalLibraryManager.findMatchingLocalFile(
+                    itemName = item.fileName,
+                    itemSize = item.fileSize,
+                    localFiles = localFiles
+                )
+                if (matchedLocal?.extractedFramePath != null) {
+                    item.copy(extractedFramePath = matchedLocal.extractedFramePath)
+                } else {
+                    item
+                }
+            }
+        }
+        enrichedMedia + localByKey.values.map { it.first }
     }
 
     val catalogDownloads = remember(downloads, localByKey) {
@@ -597,6 +614,12 @@ private fun FeaturedHeroCard(
         }
     }
     val palette = remember(title) { posterPaletteForTitle(title) }
+    val artworkPath = remember(entry) {
+        when (entry) {
+            is MovieEntry -> MediaGroupingEngine.resolveArtworkPath(entry.item)
+            is SeriesFolder -> entry.posterPath
+        }
+    }
 
     Card(
         modifier = modifier
@@ -607,11 +630,13 @@ private fun FeaturedHeroCard(
         border = BorderStroke(1.dp, CinemaHairline),
         colors = CardDefaults.cardColors(containerColor = CinemaCardBg)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Brush.linearGradient(palette))
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ArtworkBackdrop(
+                artworkPath = artworkPath,
+                fallbackColors = palette,
+                contentDescription = title,
+                modifier = Modifier.fillMaxSize()
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -746,6 +771,7 @@ private fun MoviePosterCard(
     modifier: Modifier = Modifier
 ) {
     val palette = remember(movie.cleanTitle) { posterPaletteForTitle(movie.cleanTitle) }
+    val artworkPath = remember(movie.item) { MediaGroupingEngine.resolveArtworkPath(movie.item) }
     val status = taskState?.status ?: DownloadStatus.Idle
     val resTag = remember(movie.item.fileName) {
         EtaFormatter.extractTechnicalTags(movie.item.fileName).firstOrNull()
@@ -760,11 +786,14 @@ private fun MoviePosterCard(
         border = BorderStroke(1.dp, CinemaHairline),
         colors = CardDefaults.cardColors(containerColor = CinemaCardBg)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(palette))
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ArtworkBackdrop(
+                artworkPath = artworkPath,
+                fallbackColors = palette,
+                contentDescription = movie.cleanTitle,
+                verticalGradientFallback = true,
+                modifier = Modifier.fillMaxSize()
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -854,11 +883,14 @@ private fun SeriesPosterCard(
         border = BorderStroke(1.dp, CinemaHairline),
         colors = CardDefaults.cardColors(containerColor = CinemaCardBg)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(palette))
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ArtworkBackdrop(
+                artworkPath = folder.posterPath,
+                fallbackColors = palette,
+                contentDescription = folder.seriesTitle,
+                verticalGradientFallback = true,
+                modifier = Modifier.fillMaxSize()
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -939,6 +971,7 @@ private fun ActivePosterCard(
 ) {
     val cleanTitle = item.fileName.substringBeforeLast('.')
     val palette = remember(cleanTitle) { posterPaletteForTitle(cleanTitle) }
+    val artworkPath = remember(item) { MediaGroupingEngine.resolveArtworkPath(item) }
     val speedMb = taskState.speedBytesPerSec / (1024.0 * 1024.0)
     val eta = when (val st = taskState.status) {
         is DownloadStatus.Paused -> "Paused"
@@ -962,11 +995,14 @@ private fun ActivePosterCard(
         border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.45f)),
         colors = CardDefaults.cardColors(containerColor = CinemaCardBg)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(palette))
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ArtworkBackdrop(
+                artworkPath = artworkPath,
+                fallbackColors = palette,
+                contentDescription = cleanTitle,
+                verticalGradientFallback = true,
+                modifier = Modifier.fillMaxSize()
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()

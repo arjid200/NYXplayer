@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Build
 import com.nyxplayer.app.BuildConfig
 import com.nyxplayer.app.data.UserCredentials
+import com.nyxplayer.app.media.PosterPairingEngine
+import com.nyxplayer.app.media.PosterPhoto
+import java.util.Collections
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +46,13 @@ data class ForwardedMediaItem(
     val fileSize: Long,
     val mimeType: String,
     val senderUserId: Long,
-    val receivedAtEpochSec: Int
+    val receivedAtEpochSec: Int,
+    val thumbnailFileId: Int? = null,
+    val thumbnailPath: String? = null,
+    val posterPath: String? = null,
+    val extractedFramePath: String? = null,
+    val mediaAlbumId: Long = 0L,
+    val caption: String = ""
 ) {
     val itemKey: String get() = "${chatId}_${messageId}"
 }
@@ -72,6 +81,10 @@ class TdlibManager(context: Context) {
     @Volatile
     private var closedSignal: CompletableDeferred<Unit>? = null
 
+    private val photoLock = Any()
+    private val photosByKey = LinkedHashMap<String, PosterPhoto>()
+    private val requestedArtworkFileIds = Collections.synchronizedSet(HashSet<Int>())
+
     private val databaseDir: File
         get() = File(appContext.filesDir, "tdlib_db")
 
@@ -88,6 +101,8 @@ class TdlibManager(context: Context) {
                 if (credentials == null) {
                     closeExistingClientLocked(deleteDb = wipeDatabase)
                     activeCredentials = null
+                    synchronized(photoLock) { photosByKey.clear() }
+                    requestedArtworkFileIds.clear()
                     _mediaItems.value = emptyList()
                     _connectionState.value = ConnectionState.NoCredentials
                     return@withLock
@@ -105,6 +120,8 @@ class TdlibManager(context: Context) {
 
                 _connectionState.value = ConnectionState.Connecting
                 closeExistingClientLocked(deleteDb = wipeDatabase || activeCredentials != null)
+                synchronized(photoLock) { photosByKey.clear() }
+                requestedArtworkFileIds.clear()
                 _mediaItems.value = emptyList()
                 activeCredentials = credentials
                 createClientLocked(credentials)
@@ -164,6 +181,7 @@ class TdlibManager(context: Context) {
         scope.launch {
             val chats = sendRequest(TdApi.GetChats(TdApi.ChatListMain(), 20)).getOrNull() ?: return@launch
             val collected = mutableListOf<ForwardedMediaItem>()
+            val collectedPhotos = mutableListOf<PosterPhoto>()
             val allowedUserId = activeCredentials?.allowedUserId ?: credentials.allowedUserId
 
             for (chatId in chats.chatIds) {
@@ -175,12 +193,34 @@ class TdlibManager(context: Context) {
                 ).getOrNull() ?: continue
 
                 for (message in history.messages) {
+                    extractForwardedPhoto(message, allowedUserId)?.let { collectedPhotos.add(it) }
                     extractForwardedMedia(message, allowedUserId)?.let { collected.add(it) }
                 }
             }
 
-            if (collected.isNotEmpty()) {
-                _mediaItems.update { current -> mergeMediaItems(current, collected) }
+            if (collectedPhotos.isNotEmpty()) {
+                synchronized(photoLock) {
+                    for (photo in collectedPhotos) {
+                        photosByKey["${photo.chatId}_${photo.messageId}"] = photo
+                    }
+                }
+                collectedPhotos.filter { it.localPath == null }.forEach { photo ->
+                    requestArtworkDownloadIfNeeded(photo.fileId)
+                }
+            }
+
+            collected.forEach { item ->
+                if (item.thumbnailFileId != null && item.thumbnailPath == null) {
+                    requestArtworkDownloadIfNeeded(item.thumbnailFileId)
+                }
+            }
+
+            if (collected.isNotEmpty() || collectedPhotos.isNotEmpty()) {
+                val photosSnapshot = snapshotPhotos()
+                _mediaItems.update { current ->
+                    val merged = if (collected.isNotEmpty()) mergeMediaItems(current, collected) else current
+                    PosterPairingEngine.pairPosters(merged, photosSnapshot)
+                }
             }
         }
     }
@@ -247,14 +287,39 @@ class TdlibManager(context: Context) {
 
             is TdApi.UpdateNewMessage -> {
                 val allowedUserId = activeCredentials?.allowedUserId ?: credentials.allowedUserId
+                val photo = extractForwardedPhoto(obj.message, allowedUserId)
+                if (photo != null) {
+                    synchronized(photoLock) {
+                        photosByKey["${photo.chatId}_${photo.messageId}"] = photo
+                    }
+                    if (photo.localPath == null) {
+                        requestArtworkDownloadIfNeeded(photo.fileId)
+                    } else {
+                        val photosSnapshot = snapshotPhotos()
+                        _mediaItems.update { current ->
+                            PosterPairingEngine.pairPosters(current, photosSnapshot)
+                        }
+                    }
+                    return
+                }
+
                 val mediaItem = extractForwardedMedia(obj.message, allowedUserId) ?: return
+                if (mediaItem.thumbnailFileId != null && mediaItem.thumbnailPath == null) {
+                    requestArtworkDownloadIfNeeded(mediaItem.thumbnailFileId)
+                }
+                val photosSnapshot = snapshotPhotos()
                 _mediaItems.update { current ->
-                    mergeMediaItems(current, listOf(mediaItem))
+                    val merged = mergeMediaItems(current, listOf(mediaItem))
+                    PosterPairingEngine.pairPosters(merged, photosSnapshot)
                 }
             }
 
             is TdApi.UpdateFile -> {
                 _fileUpdates.tryEmit(obj.file)
+                val local = obj.file.local
+                if (local != null && local.isDownloadingCompleted && local.path.isNotBlank()) {
+                    onArtworkFileCompleted(obj.file.id, local.path)
+                }
             }
         }
     }
@@ -318,6 +383,55 @@ class TdlibManager(context: Context) {
         }
     }
 
+    private fun snapshotPhotos(): List<PosterPhoto> {
+        return synchronized(photoLock) {
+            photosByKey.values.toList()
+        }
+    }
+
+    private fun requestArtworkDownloadIfNeeded(fileId: Int) {
+        if (fileId <= 0) return
+        if (!requestedArtworkFileIds.add(fileId)) return
+        val activeClient = client ?: return
+        activeClient.send(TdApi.DownloadFile(fileId, 16, 0, 0, false)) { result ->
+            if (result is TdApi.File && result.local?.isDownloadingCompleted == true && result.local.path.isNotBlank()) {
+                onArtworkFileCompleted(result.id, result.local.path)
+            }
+        }
+    }
+
+    private fun onArtworkFileCompleted(fileId: Int, localPath: String) {
+        var matchedPhoto = false
+        synchronized(photoLock) {
+            for ((key, photo) in photosByKey) {
+                if (photo.fileId == fileId && photo.localPath != localPath) {
+                    photosByKey[key] = photo.copy(localPath = localPath)
+                    matchedPhoto = true
+                }
+            }
+        }
+
+        val photosSnapshot = if (matchedPhoto) snapshotPhotos() else emptyList()
+        _mediaItems.update { current ->
+            var changed = false
+            val withThumb = current.map { item ->
+                if (item.thumbnailFileId == fileId && item.thumbnailPath != localPath) {
+                    changed = true
+                    item.copy(thumbnailPath = localPath)
+                } else {
+                    item
+                }
+            }
+            if (matchedPhoto) {
+                PosterPairingEngine.pairPosters(withThumb, photosSnapshot)
+            } else if (changed) {
+                withThumb
+            } else {
+                current
+            }
+        }
+    }
+
     companion object {
         private const val CLOSE_TIMEOUT_MS = 5_000L
 
@@ -334,7 +448,16 @@ class TdlibManager(context: Context) {
                 byKey[item.itemKey] = item
             }
             for (item in incoming) {
-                byKey[item.itemKey] = item
+                val prev = byKey[item.itemKey]
+                byKey[item.itemKey] = if (prev != null) {
+                    item.copy(
+                        thumbnailPath = item.thumbnailPath ?: prev.thumbnailPath,
+                        posterPath = item.posterPath ?: prev.posterPath,
+                        extractedFramePath = item.extractedFramePath ?: prev.extractedFramePath
+                    )
+                } else {
+                    item
+                }
             }
             return byKey.values.sortedWith(
                 compareByDescending<ForwardedMediaItem> { it.receivedAtEpochSec }
@@ -355,6 +478,10 @@ class TdlibManager(context: Context) {
                 is TdApi.MessageVideo -> {
                     val video = content.video
                     val file = video.video
+                    val thumbFile = video.thumbnail?.file
+                    val thumbPath = thumbFile?.local
+                        ?.takeIf { it.isDownloadingCompleted && it.path.isNotBlank() }
+                        ?.path
                     ForwardedMediaItem(
                         chatId = message.chatId,
                         messageId = message.id,
@@ -363,13 +490,21 @@ class TdlibManager(context: Context) {
                         fileSize = file.size,
                         mimeType = video.mimeType.ifBlank { "video/mp4" },
                         senderUserId = senderUserId,
-                        receivedAtEpochSec = message.date
+                        receivedAtEpochSec = message.date,
+                        thumbnailFileId = thumbFile?.id,
+                        thumbnailPath = thumbPath,
+                        mediaAlbumId = message.mediaAlbumId,
+                        caption = content.caption?.text.orEmpty()
                     )
                 }
 
                 is TdApi.MessageDocument -> {
                     val document = content.document
                     val file = document.document
+                    val thumbFile = document.thumbnail?.file
+                    val thumbPath = thumbFile?.local
+                        ?.takeIf { it.isDownloadingCompleted && it.path.isNotBlank() }
+                        ?.path
                     ForwardedMediaItem(
                         chatId = message.chatId,
                         messageId = message.id,
@@ -378,12 +513,40 @@ class TdlibManager(context: Context) {
                         fileSize = file.size,
                         mimeType = document.mimeType.ifBlank { "application/octet-stream" },
                         senderUserId = senderUserId,
-                        receivedAtEpochSec = message.date
+                        receivedAtEpochSec = message.date,
+                        thumbnailFileId = thumbFile?.id,
+                        thumbnailPath = thumbPath,
+                        mediaAlbumId = message.mediaAlbumId,
+                        caption = content.caption?.text.orEmpty()
                     )
                 }
 
                 else -> null
             }
+        }
+
+        internal fun extractForwardedPhoto(
+            message: TdApi.Message,
+            allowedUserId: Long
+        ): PosterPhoto? {
+            val senderUserId = (message.senderId as? TdApi.MessageSenderUser)?.userId ?: 0L
+            if (allowedUserId != 0L && senderUserId != allowedUserId) {
+                return null
+            }
+            val content = message.content as? TdApi.MessagePhoto ?: return null
+            val largestFile = content.photo.sizes.lastOrNull()?.photo ?: return null
+            val localPath = largestFile.local
+                ?.takeIf { it.isDownloadingCompleted && it.path.isNotBlank() }
+                ?.path
+            return PosterPhoto(
+                chatId = message.chatId,
+                messageId = message.id,
+                mediaAlbumId = message.mediaAlbumId,
+                receivedAtEpochSec = message.date,
+                caption = content.caption?.text.orEmpty(),
+                fileId = largestFile.id,
+                localPath = localPath
+            )
         }
     }
 }

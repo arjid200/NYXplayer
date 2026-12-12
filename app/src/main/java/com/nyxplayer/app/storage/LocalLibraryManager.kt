@@ -5,18 +5,26 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.IntentSender
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.util.Collections
 import java.util.Locale
 
 data class LocalMediaFile(
@@ -24,7 +32,8 @@ data class LocalMediaFile(
     val displayName: String,
     val sizeBytes: Long,
     val dateModifiedSec: Long,
-    val mimeType: String
+    val mimeType: String,
+    val extractedFramePath: String? = null
 )
 
 sealed interface FileOpResult {
@@ -36,6 +45,10 @@ sealed interface FileOpResult {
 class LocalLibraryManager(context: Context) {
 
     private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightThumbKeys = Collections.synchronizedSet(HashSet<String>())
+    private val thumbnailDir: File
+        get() = File(appContext.cacheDir, "thumbnails")
 
     private val _localFiles = MutableStateFlow<List<LocalMediaFile>>(emptyList())
     val localFiles: StateFlow<List<LocalMediaFile>> = _localFiles.asStateFlow()
@@ -66,8 +79,17 @@ class LocalLibraryManager(context: Context) {
         } else {
             scanLegacyDirectory()
         }
-        _localFiles.value = scanned
-        scanned
+        val withCachedThumbs = scanned.map { local ->
+            val thumbFile = thumbnailFileFor(local.displayName, local.sizeBytes)
+            if (thumbFile.exists() && thumbFile.length() > 0L) {
+                local.copy(extractedFramePath = thumbFile.absolutePath)
+            } else {
+                local
+            }
+        }
+        _localFiles.value = withCachedThumbs
+        scheduleFrameExtraction(withCachedThumbs)
+        withCachedThumbs
     }
 
     fun findMatch(item: ForwardedMediaItem): LocalMediaFile? {
@@ -329,6 +351,108 @@ class LocalLibraryManager(context: Context) {
                 )
             }
             ?: emptyList()
+    }
+
+    private fun thumbnailFileFor(displayName: String, sizeBytes: Long): File {
+        val key = "${normalizeNameForMatch(displayName)}_$sizeBytes".hashCode().toUInt().toString(16)
+        return File(thumbnailDir, "frame_${key}.jpg")
+    }
+
+    private fun scheduleFrameExtraction(files: List<LocalMediaFile>) {
+        val pending = files.filter { local ->
+            local.extractedFramePath == null && isVideoOrMediaFile(local.displayName, local.mimeType)
+        }
+        if (pending.isEmpty()) return
+
+        scope.launch {
+            thumbnailDir.mkdirs()
+            for (local in pending) {
+                val outFile = thumbnailFileFor(local.displayName, local.sizeBytes)
+                val cacheKey = outFile.name
+                if (outFile.exists() && outFile.length() > 0L) {
+                    attachExtractedFrame(local.mediaStoreUri, outFile.absolutePath)
+                    continue
+                }
+                if (!inFlightThumbKeys.add(cacheKey)) continue
+                try {
+                    if (extractFrameToFile(local.mediaStoreUri, outFile)) {
+                        attachExtractedFrame(local.mediaStoreUri, outFile.absolutePath)
+                    }
+                } finally {
+                    inFlightThumbKeys.remove(cacheKey)
+                }
+            }
+        }
+    }
+
+    private fun attachExtractedFrame(uri: Uri, framePath: String) {
+        _localFiles.update { current ->
+            current.map { local ->
+                if (local.mediaStoreUri == uri && local.extractedFramePath != framePath) {
+                    local.copy(extractedFramePath = framePath)
+                } else {
+                    local
+                }
+            }
+        }
+    }
+
+    private fun extractFrameToFile(uri: Uri, outFile: File): Boolean {
+        val retriever = MediaMetadataRetriever()
+        var frame: Bitmap? = null
+        var scaled: Bitmap? = null
+        return try {
+            if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                retriever.setDataSource(uri.path)
+            } else {
+                retriever.setDataSource(appContext, uri)
+            }
+
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?: 0L
+            val targetTimeUs = when {
+                durationMs > 150_000L -> 15_000_000L
+                durationMs > 10_000L -> (durationMs * 100L) // ~10% in microseconds
+                durationMs > 0L -> (durationMs * 500L) // 50% for very short clips
+                else -> 1_000_000L
+            }
+
+            frame = retriever.getFrameAtTime(targetTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: return false
+
+            val maxDim = 640
+            val bitmapToSave = if (frame.width > maxDim || frame.height > maxDim) {
+                val ratio = frame.width.toFloat() / frame.height.toFloat()
+                val (w, h) = if (ratio >= 1f) {
+                    maxDim to (maxDim / ratio).toInt().coerceAtLeast(1)
+                } else {
+                    (maxDim * ratio).toInt().coerceAtLeast(1) to maxDim
+                }
+                scaled = Bitmap.createScaledBitmap(frame, w, h, true)
+                scaled
+            } else {
+                frame
+            }
+
+            val tempFile = File(outFile.parentFile, "${outFile.name}.tmp")
+            FileOutputStream(tempFile).use { fos ->
+                bitmapToSave.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+            }
+            if (outFile.exists()) outFile.delete()
+            tempFile.renameTo(outFile)
+        } catch (_: Exception) {
+            false
+        } finally {
+            if (scaled != null && scaled !== frame) {
+                runCatching { scaled.recycle() }
+            }
+            if (frame != null) {
+                runCatching { frame.recycle() }
+            }
+            runCatching { retriever.release() }
+        }
     }
 
     companion object {

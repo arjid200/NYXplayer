@@ -31,7 +31,8 @@ data class SeriesFolder(
     val seasons: List<SeasonGroup>,
     val totalEpisodes: Int,
     val totalSizeBytes: Long,
-    override val sortTimestamp: Int
+    override val sortTimestamp: Int,
+    val posterPath: String? = null
 ) : MediaLibraryEntry
 
 data class GroupedMediaLibrary(
@@ -155,12 +156,17 @@ object MediaGroupingEngine {
                     )
                 }
 
+            val seriesPoster = episodes.firstNotNullOfOrNull { it.item.posterPath?.takeIf(String::isNotBlank) }
+                ?: episodes.firstNotNullOfOrNull { it.item.thumbnailPath?.takeIf(String::isNotBlank) }
+                ?: episodes.firstNotNullOfOrNull { it.item.extractedFramePath?.takeIf(String::isNotBlank) }
+
             SeriesFolder(
                 seriesTitle = displayTitleByKey[key] ?: key,
                 seasons = seasons,
                 totalEpisodes = episodes.size,
                 totalSizeBytes = episodes.sumOf { it.item.fileSize },
-                sortTimestamp = episodes.maxOfOrNull { it.item.receivedAtEpochSec } ?: 0
+                sortTimestamp = episodes.maxOfOrNull { it.item.receivedAtEpochSec } ?: 0,
+                posterPath = seriesPoster
             )
         }
 
@@ -221,5 +227,121 @@ object MediaGroupingEngine {
             .trim(' ', '-', '_', '.', '(', '[', ')', ']')
         cleaned = MULTI_SPACE.replace(cleaned, " ").trim()
         return cleaned
+    }
+
+    internal fun normalizeTitleForMatching(raw: String): String {
+        return normalizeTitle(TECH_TAGS.replace(raw, ""))
+            .ifBlank { normalizeTitle(raw) }
+            .lowercase(Locale.US)
+    }
+
+    fun resolveArtworkPath(item: ForwardedMediaItem): String? {
+        return item.posterPath?.takeIf { it.isNotBlank() }
+            ?: item.thumbnailPath?.takeIf { it.isNotBlank() }
+            ?: item.extractedFramePath?.takeIf { it.isNotBlank() }
+    }
+}
+
+data class PosterPhoto(
+    val chatId: Long,
+    val messageId: Long,
+    val mediaAlbumId: Long,
+    val receivedAtEpochSec: Int,
+    val caption: String,
+    val fileId: Int,
+    val localPath: String? = null
+)
+
+object PosterPairingEngine {
+    private const val PROXIMITY_WINDOW_SEC = 60
+
+    fun pairPosters(
+        mediaItems: List<ForwardedMediaItem>,
+        photos: List<PosterPhoto>
+    ): List<ForwardedMediaItem> {
+        val readyPhotos = photos.filter { !it.localPath.isNullOrBlank() }
+        if (readyPhotos.isEmpty() || mediaItems.isEmpty()) return mediaItems
+
+        val parsedTitles = mediaItems.associate { item ->
+            val parsed = MediaGroupingEngine.parseFilename(item.fileName)
+            val titleKey = when (parsed) {
+                is ParsedMediaKind.SeriesEpisode -> parsed.seriesTitle.lowercase(Locale.US)
+                is ParsedMediaKind.Movie -> parsed.cleanTitle.lowercase(Locale.US)
+            }
+            val seriesKey = (parsed as? ParsedMediaKind.SeriesEpisode)?.seriesTitle?.lowercase(Locale.US)
+            item.itemKey to (titleKey to seriesKey)
+        }
+
+        val pairedOnce = mediaItems.map { item ->
+            val (titleKey, _) = parsedTitles[item.itemKey] ?: ("" to null)
+            val matchedPhoto = findBestPhotoForItem(item, titleKey, readyPhotos)
+            if (matchedPhoto != null && matchedPhoto.localPath != item.posterPath) {
+                item.copy(posterPath = matchedPhoto.localPath)
+            } else {
+                item
+            }
+        }
+
+        // Propagate any matched series poster across all episodes of the same series
+        val seriesPosterMap = HashMap<String, String>()
+        for (item in pairedOnce) {
+            val seriesKey = parsedTitles[item.itemKey]?.second ?: continue
+            val poster = item.posterPath?.takeIf { it.isNotBlank() } ?: continue
+            seriesPosterMap.putIfAbsent(seriesKey, poster)
+        }
+
+        if (seriesPosterMap.isEmpty()) return pairedOnce
+
+        return pairedOnce.map { item ->
+            if (!item.posterPath.isNullOrBlank()) {
+                item
+            } else {
+                val seriesKey = parsedTitles[item.itemKey]?.second
+                val inheritedPoster = if (seriesKey != null) seriesPosterMap[seriesKey] else null
+                if (inheritedPoster != null) item.copy(posterPath = inheritedPoster) else item
+            }
+        }
+    }
+
+    private fun findBestPhotoForItem(
+        item: ForwardedMediaItem,
+        normalizedItemTitle: String,
+        readyPhotos: List<PosterPhoto>
+    ): PosterPhoto? {
+        // 1. Exact mediaAlbumId match in same chat
+        if (item.mediaAlbumId != 0L) {
+            readyPhotos.firstOrNull { photo ->
+                photo.chatId == item.chatId && photo.mediaAlbumId == item.mediaAlbumId
+            }?.let { return it }
+        }
+
+        // 2. Caption match against normalized Movie or Series title
+        if (normalizedItemTitle.isNotBlank()) {
+            readyPhotos.firstOrNull { photo ->
+                val captionNorm = MediaGroupingEngine.normalizeTitleForMatching(photo.caption)
+                captionNorm.isNotBlank() && (
+                    captionNorm == normalizedItemTitle ||
+                        (captionNorm.length >= 4 && normalizedItemTitle.contains(captionNorm)) ||
+                        (normalizedItemTitle.length >= 4 && captionNorm.contains(normalizedItemTitle))
+                    )
+            }?.let { return it }
+        }
+
+        // 3. Proximity match: photo sent in same chat immediately before (or within 60s of) the video
+        val sameChatCandidates = readyPhotos.filter { photo ->
+            photo.chatId == item.chatId &&
+                kotlin.math.abs(item.receivedAtEpochSec - photo.receivedAtEpochSec) <= PROXIMITY_WINDOW_SEC
+        }
+        if (sameChatCandidates.isEmpty()) return null
+
+        return sameChatCandidates.minWithOrNull(
+            compareBy<PosterPhoto> { photo ->
+                val delta = item.receivedAtEpochSec - photo.receivedAtEpochSec
+                // Prefer photos sent immediately before or at the same second as the video
+                if (delta in 0..PROXIMITY_WINDOW_SEC) 0 else 1
+            }.thenBy { photo ->
+                kotlin.math.abs(item.receivedAtEpochSec - photo.receivedAtEpochSec)
+            }.thenByDescending { it.messageId }
+        )
     }
 }

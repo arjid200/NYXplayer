@@ -66,6 +66,7 @@ import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
 import com.nyxplayer.app.download.EtaFormatter
 import com.nyxplayer.app.media.EpisodeItem
+import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.media.MediaLibraryEntry
 import com.nyxplayer.app.media.MovieEntry
 import com.nyxplayer.app.media.SeriesFolder
@@ -161,6 +162,7 @@ fun MediaDetailsSheet(
 @Composable
 private fun DetailsBackdropHeader(
     title: String,
+    artworkPath: String?,
     subtitleTags: List<String>,
     onClose: () -> Unit
 ) {
@@ -170,13 +172,14 @@ private fun DetailsBackdropHeader(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
-            .background(
-                Brush.linearGradient(
-                    colors = gradientColors
-                )
-            )
     ) {
-        // Subtle cinema ambient glow
+        ArtworkBackdrop(
+            artworkPath = artworkPath,
+            fallbackColors = gradientColors,
+            contentDescription = title,
+            modifier = Modifier.fillMaxSize()
+        )
+        // Subtle cinema ambient glow / scrim
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -276,6 +279,7 @@ private fun MovieDetailsContent(
 
     DetailsBackdropHeader(
         title = movie.cleanTitle,
+        artworkPath = MediaGroupingEngine.resolveArtworkPath(item),
         subtitleTags = tags,
         onClose = onClose
     )
@@ -638,6 +642,7 @@ private fun SeriesDetailsContent(
 
     DetailsBackdropHeader(
         title = folder.seriesTitle,
+        artworkPath = folder.posterPath,
         subtitleTags = seasonSummary,
         onClose = onClose
     )
