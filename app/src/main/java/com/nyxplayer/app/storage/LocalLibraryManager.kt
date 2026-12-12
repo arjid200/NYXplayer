@@ -192,10 +192,23 @@ class LocalLibraryManager(context: Context) {
 
     private fun scanSafTree(treeUri: Uri): List<LocalMediaFile> {
         val result = mutableListOf<LocalMediaFile>()
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-            treeUri,
-            DocumentsContract.getTreeDocumentId(treeUri)
+        scanSafFolderRecursive(
+            treeUri = treeUri,
+            folderDocId = DocumentsContract.getTreeDocumentId(treeUri),
+            out = result,
+            depth = 0
         )
+        return result.sortedByDescending { it.dateModifiedSec }
+    }
+
+    private fun scanSafFolderRecursive(
+        treeUri: Uri,
+        folderDocId: String,
+        out: MutableList<LocalMediaFile>,
+        depth: Int
+    ) {
+        if (depth > MAX_SAF_SCAN_DEPTH) return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, folderDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -212,26 +225,34 @@ class LocalLibraryManager(context: Context) {
                 val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
 
                 while (cursor.moveToNext()) {
-                    val mime = cursor.getString(mimeCol) ?: "application/octet-stream"
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
                     val docId = cursor.getString(idCol) ?: continue
+                    val rawMime = cursor.getString(mimeCol) ?: "application/octet-stream"
+                    if (rawMime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        scanSafFolderRecursive(treeUri, docId, out, depth + 1)
+                        continue
+                    }
                     val name = cursor.getString(nameCol) ?: continue
+                    if (!isVideoOrMediaFile(name, rawMime)) continue
                     val size = cursor.getLong(sizeCol)
                     val modifiedMs = cursor.getLong(dateCol)
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    result.add(
+                    val resolvedMime = if (rawMime == "application/octet-stream") {
+                        guessMimeFromName(name)
+                    } else {
+                        rawMime
+                    }
+                    out.add(
                         LocalMediaFile(
                             mediaStoreUri = docUri,
                             displayName = name,
                             sizeBytes = size,
                             dateModifiedSec = modifiedMs / 1000L,
-                            mimeType = mime
+                            mimeType = resolvedMime
                         )
                     )
                 }
             }
         }
-        return result.sortedByDescending { it.dateModifiedSec }
     }
 
     private fun scanMediaStoreQ(): List<LocalMediaFile> {
@@ -311,7 +332,15 @@ class LocalLibraryManager(context: Context) {
     }
 
     companion object {
+        private const val MAX_SAF_SCAN_DEPTH = 4
+        private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "flv", "wmv")
         private val OS_DUP_SUFFIX = Regex("""(?i)(?:\s*\(\d+\)|_copy(?:\s*\(\d+\))?)+$""")
+
+        private fun isVideoOrMediaFile(name: String, mime: String): Boolean {
+            if (mime.startsWith("video/", ignoreCase = true)) return true
+            val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+            return ext in VIDEO_EXTENSIONS
+        }
 
         internal fun normalizeNameForMatch(fileName: String): String {
             val dotIdx = fileName.lastIndexOf('.')

@@ -198,6 +198,8 @@ class MainActivity : ComponentActivity() {
                             val observer = LifecycleEventObserver { _, event ->
                                 if (event == Lifecycle.Event.ON_START) {
                                     app.tdlibManager.ensureStarted(loadState.credentials)
+                                }
+                                if (event == Lifecycle.Event.ON_RESUME) {
                                     scope.launch { app.localLibraryManager.scanLibrary() }
                                 }
                             }

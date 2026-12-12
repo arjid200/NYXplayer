@@ -8,6 +8,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.webkit.MimeTypeMap
 import com.nyxplayer.app.storage.LocalLibraryManager
 import com.nyxplayer.app.storage.LocalMediaFile
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
@@ -627,10 +628,13 @@ class ChunkDownloadManager private constructor(
                 customTree,
                 DocumentsContract.getTreeDocumentId(customTree)
             )
+            val ext = outputFileName.substringAfterLast('.', "").lowercase(java.util.Locale.US)
+            val resolvedMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: item.mimeType.ifBlank { "application/octet-stream" }
             val createdUri = DocumentsContract.createDocument(
                 resolver,
                 parentDocUri,
-                item.mimeType.ifBlank { "application/octet-stream" },
+                resolvedMime,
                 outputFileName
             ) ?: throw IllegalStateException("Failed to create file in selected folder: $outputFileName")
 
