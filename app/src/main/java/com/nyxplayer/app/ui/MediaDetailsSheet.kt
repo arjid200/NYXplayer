@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -112,6 +114,7 @@ fun MediaDetailsSheet(
                 .fillMaxSize()
                 .background(CinemaObsidian)
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
         ) {
             when (entry) {
                 is MovieEntry -> {
@@ -186,14 +189,15 @@ private fun DetailsBackdropHeader(
                 )
         )
 
-        // Close Button
+        // Close Button (cleared below status/notification bar)
         Surface(
             shape = CircleShape,
             color = CinemaCardBg.copy(alpha = 0.85f),
             border = BorderStroke(1.dp, CinemaHairline),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(16.dp)
+                .statusBarsPadding()
+                .padding(top = 12.dp, end = 16.dp)
                 .size(38.dp)
         ) {
             IconButton(onClick = onClose) {
