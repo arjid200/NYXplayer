@@ -263,13 +263,13 @@ fun HomeScreen(
                 )
             }
 
-            // Horizontal Category Filter Chips: All, Movies, Series, Downloading
+            // Horizontal Category Filter Chips: All, Movies, Series, Downloading, Local
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 CatalogFilter.entries.forEach { filter ->
                     val selected = selectedFilter == filter
@@ -294,7 +294,7 @@ fun HomeScreen(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = if (selected) Color.White else CinemaTextMuted,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -422,11 +422,11 @@ fun HomeScreen(
                             )
                         } else {
                             LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
+                                columns = GridCells.Fixed(3),
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                contentPadding = PaddingValues(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
                                     items = groupedLibrary.movies,
@@ -455,11 +455,11 @@ fun HomeScreen(
                             )
                         } else {
                             LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
+                                columns = GridCells.Fixed(3),
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                contentPadding = PaddingValues(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
                                     items = groupedLibrary.seriesFolders,
@@ -487,11 +487,11 @@ fun HomeScreen(
                             )
                         } else {
                             LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
+                                columns = GridCells.Fixed(3),
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                contentPadding = PaddingValues(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(
                                     items = activeDownloadTasks,
@@ -848,7 +848,7 @@ private fun MoviePosterCard(
 
     Card(
         modifier = modifier
-            .width(138.dp)
+            .width(108.dp)
             .aspectRatio(2f / 3f)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
@@ -942,7 +942,7 @@ private fun SeriesPosterCard(
 
     Card(
         modifier = modifier
-            .width(138.dp)
+            .width(108.dp)
             .aspectRatio(2f / 3f)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
@@ -1050,7 +1050,7 @@ private fun ActivePosterCard(
 
     Card(
         modifier = modifier
-            .width(138.dp)
+            .width(108.dp)
             .aspectRatio(2f / 3f)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
