@@ -21,3 +21,7 @@
 -dontwarn com.google.crypto.tink.**
 -keep class androidx.datastore.** { *; }
 -dontwarn androidx.datastore.**
+
+# Jetpack Compose Runtime
+-keep class androidx.compose.runtime.** { *; }
+-dontwarn androidx.compose.runtime.**
