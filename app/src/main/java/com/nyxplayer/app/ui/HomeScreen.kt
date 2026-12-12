@@ -1502,21 +1502,21 @@ private fun BatteryOptimizationBanner(
     }
 }
 
-private fun entryKey(entry: MediaLibraryEntry): String {
+internal fun entryKey(entry: MediaLibraryEntry): String {
     return when (entry) {
         is MovieEntry -> "movie_${entry.item.itemKey}"
         is SeriesFolder -> "series_${entry.seriesTitle}"
     }
 }
 
-private fun firstPlayableItem(entry: MediaLibraryEntry): ForwardedMediaItem? {
+internal fun firstPlayableItem(entry: MediaLibraryEntry): ForwardedMediaItem? {
     return when (entry) {
         is MovieEntry -> entry.item
         is SeriesFolder -> entry.seasons.firstOrNull()?.episodes?.firstOrNull()?.item
     }
 }
 
-private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+internal fun isIgnoringBatteryOptimizations(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     return pm.isIgnoringBatteryOptimizations(context.packageName)
 }

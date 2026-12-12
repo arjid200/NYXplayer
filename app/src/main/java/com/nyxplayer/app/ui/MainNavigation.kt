@@ -1,0 +1,473 @@
+package com.nyxplayer.app.ui
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlayCircleFilled
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.nyxplayer.app.download.DownloadStatus
+import com.nyxplayer.app.download.DownloadTaskState
+import com.nyxplayer.app.media.MediaGroupingEngine
+import com.nyxplayer.app.media.MediaLibraryEntry
+import com.nyxplayer.app.storage.LocalLibraryManager
+import com.nyxplayer.app.storage.LocalMediaFile
+import com.nyxplayer.app.tdlib.ConnectionState
+import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import com.nyxplayer.app.ui.theme.AppleTvColors
+
+enum class AppleTvTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    WATCH_NOW("Watch Now", Icons.Rounded.PlayCircleFilled, Icons.Outlined.PlayCircle),
+    MOVIES("Movies", Icons.Rounded.Movie, Icons.Outlined.Movie),
+    TV_SHOWS("TV Shows", Icons.Rounded.Tv, Icons.Outlined.Tv),
+    LIBRARY("Library", Icons.Rounded.VideoLibrary, Icons.Outlined.VideoLibrary),
+    SEARCH("Search", Icons.Rounded.Search, Icons.Outlined.Search)
+}
+
+@Composable
+fun MainNavigation(
+    mediaItems: List<ForwardedMediaItem>,
+    localFiles: List<LocalMediaFile>,
+    folderLabel: String,
+    downloads: Map<String, DownloadTaskState>,
+    connectionState: ConnectionState,
+    allowedUserId: Long,
+    batteryBannerDismissed: Boolean,
+    onDismissBatteryBanner: () -> Unit,
+    onRescanLocalLibrary: () -> Unit,
+    onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
+    onPauseDownload: (String) -> Unit,
+    onEnqueueBatch: (List<ForwardedMediaItem>) -> Unit,
+    onPauseQueue: () -> Unit,
+    onCancelQueue: () -> Unit,
+    onRenameLocalFile: (Uri, String) -> Unit,
+    onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
+    onPlayMedia: (ForwardedMediaItem) -> Unit,
+    onPlayLocalFile: (LocalMediaFile) -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var currentTab by rememberSaveable { mutableStateOf(AppleTvTab.WATCH_NOW) }
+    var selectedDetailsEntryKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedInitialSeasonNumber by rememberSaveable { mutableStateOf<Int?>(null) }
+    var isIgnoringBattery by rememberSaveable {
+        mutableStateOf(isIgnoringBatteryOptimizations(context))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isIgnoringBattery = isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val localByKey = remember(mediaItems, localFiles, downloads) {
+        val unmatchedLocals = localFiles.filter { local ->
+            val uriStr = local.mediaStoreUri.toString()
+            val matchedInDownloads = downloads.values.any {
+                (it.status as? DownloadStatus.Completed)?.savedLocation == uriStr
+            }
+            val matchedByNameSize = mediaItems.any { item ->
+                LocalLibraryManager.matchesLocalFile(
+                    localName = local.displayName,
+                    localSize = local.sizeBytes,
+                    itemName = item.fileName,
+                    itemSize = item.fileSize
+                )
+            }
+            !matchedInDownloads && !matchedByNameSize
+        }
+        val syntheticMap = LinkedHashMap<String, Pair<ForwardedMediaItem, LocalMediaFile>>(unmatchedLocals.size)
+        unmatchedLocals.forEachIndexed { idx, local ->
+            val syntheticItem = ForwardedMediaItem(
+                chatId = 0L,
+                messageId = -1L - idx,
+                fileId = 0,
+                fileName = local.displayName,
+                fileSize = local.sizeBytes,
+                mimeType = local.mimeType,
+                senderUserId = 0L,
+                receivedAtEpochSec = local.dateModifiedSec.toInt(),
+                extractedFramePath = local.extractedFramePath
+            )
+            syntheticMap[syntheticItem.itemKey] = syntheticItem to local
+        }
+        syntheticMap
+    }
+
+    val allCatalogItems = remember(mediaItems, localFiles, localByKey) {
+        val enrichedMedia = mediaItems.map { item ->
+            if (item.extractedFramePath != null) {
+                item
+            } else {
+                val matchedLocal = LocalLibraryManager.findMatchingLocalFile(
+                    itemName = item.fileName,
+                    itemSize = item.fileSize,
+                    localFiles = localFiles
+                )
+                if (matchedLocal?.extractedFramePath != null) {
+                    item.copy(extractedFramePath = matchedLocal.extractedFramePath)
+                } else {
+                    item
+                }
+            }
+        }
+        enrichedMedia + localByKey.values.map { it.first }
+    }
+
+    val catalogDownloads = remember(downloads, localByKey, mediaItems, localFiles) {
+        val merged = downloads.toMutableMap()
+        for (item in mediaItems) {
+            val existingStatus = merged[item.itemKey]?.status
+            if (existingStatus !is DownloadStatus.Completed) {
+                val matchedLocal = LocalLibraryManager.findMatchingLocalFile(
+                    itemName = item.fileName,
+                    itemSize = item.fileSize,
+                    localFiles = localFiles
+                )
+                if (matchedLocal != null) {
+                    merged[item.itemKey] = DownloadTaskState(
+                        itemKey = item.itemKey,
+                        item = item,
+                        status = DownloadStatus.Completed(matchedLocal.mediaStoreUri.toString()),
+                        downloadedBytes = matchedLocal.sizeBytes,
+                        totalBytes = matchedLocal.sizeBytes,
+                        speedBytesPerSec = 0L
+                    )
+                }
+            }
+        }
+        localByKey.forEach { (key, pair) ->
+            val (item, local) = pair
+            merged[key] = DownloadTaskState(
+                itemKey = key,
+                item = item,
+                status = DownloadStatus.Completed(local.mediaStoreUri.toString()),
+                downloadedBytes = local.sizeBytes,
+                totalBytes = local.sizeBytes,
+                speedBytesPerSec = 0L
+            )
+        }
+        merged
+    }
+
+    val groupedLibrary = remember(allCatalogItems) {
+        MediaGroupingEngine.groupMedia(allCatalogItems)
+    }
+
+    val activeDownloadTasks = remember(allCatalogItems, catalogDownloads) {
+        allCatalogItems.mapNotNull { item ->
+            val task = catalogDownloads[item.itemKey] ?: return@mapNotNull null
+            if (task.status is DownloadStatus.Downloading ||
+                task.status is DownloadStatus.Reconnecting ||
+                task.status is DownloadStatus.SavingToFolder ||
+                task.status is DownloadStatus.Paused ||
+                task.status is DownloadStatus.FloodWait
+            ) {
+                item to task
+            } else {
+                null
+            }
+        }
+    }
+
+    val continueWatchingItems = remember(allCatalogItems, catalogDownloads) {
+        allCatalogItems.mapNotNull { item ->
+            val task = catalogDownloads[item.itemKey]
+            when (task?.status) {
+                is DownloadStatus.Completed -> item to task
+                is DownloadStatus.Paused -> item to task
+                else -> if (task != null && task.downloadedBytes > 0L && task.status is DownloadStatus.Downloading) {
+                    item to task
+                } else {
+                    null
+                }
+            }
+        }.take(10)
+    }
+
+    val selectedDetailsEntry: MediaLibraryEntry? = remember(selectedDetailsEntryKey, groupedLibrary) {
+        val key = selectedDetailsEntryKey ?: return@remember null
+        groupedLibrary.allEntries.firstOrNull { entryKey(it) == key }
+    }
+
+    val playItemSmart: (ForwardedMediaItem) -> Unit = { item ->
+        val local = localByKey[item.itemKey]?.second ?: LocalLibraryManager.findMatchingLocalFile(
+            itemName = item.fileName,
+            itemSize = item.fileSize,
+            localFiles = localFiles
+        )
+        if (local != null) onPlayLocalFile(local) else onPlayMedia(item)
+    }
+
+    val openDetail: (MediaLibraryEntry, Int?) -> Unit = { entry, seasonNum ->
+        selectedInitialSeasonNumber = seasonNum
+        selectedDetailsEntryKey = entryKey(entry)
+    }
+
+    val stateHolder = rememberSaveableStateHolder()
+
+    Box(modifier = modifier.fillMaxSize().background(AppleTvColors.Background)) {
+        Scaffold(
+            containerColor = AppleTvColors.Background,
+            bottomBar = {
+                AppleTvFloatingBottomBar(
+                    currentTab = currentTab,
+                    activeDownloadsCount = activeDownloadTasks.size,
+                    onSelectTab = { currentTab = it }
+                )
+            }
+        ) { innerPadding ->
+            val bottomPad = PaddingValues(bottom = innerPadding.calculateBottomPadding())
+            AnimatedContent(
+                targetState = currentTab,
+                transitionSpec = {
+                    fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
+                        fadeOut(tween(140, easing = FastOutSlowInEasing))
+                },
+                label = "appleTvTabSwitch"
+            ) { tab ->
+                stateHolder.SaveableStateProvider(key = tab.name) {
+                    when (tab) {
+                        AppleTvTab.WATCH_NOW -> WatchNowScreen(
+                            groupedLibrary = groupedLibrary,
+                            catalogDownloads = catalogDownloads,
+                            activeDownloadTasks = activeDownloadTasks,
+                            continueWatchingItems = continueWatchingItems,
+                            connectionState = connectionState,
+                            allowedUserId = allowedUserId,
+                            showBatteryBanner = !isIgnoringBattery && !batteryBannerDismissed,
+                            onDismissBatteryBanner = onDismissBatteryBanner,
+                            onOpenSettings = onOpenSettings,
+                            onOpenDetail = openDetail,
+                            onPlayItem = playItemSmart,
+                            onStartOrResumeDownload = onStartOrResumeDownload,
+                            onPauseDownload = onPauseDownload,
+                            onEnqueueBatch = onEnqueueBatch,
+                            bottomBarPadding = bottomPad
+                        )
+
+                        AppleTvTab.MOVIES -> MoviesTabScreen(
+                            movies = groupedLibrary.movies,
+                            downloads = catalogDownloads,
+                            onOpenDetail = { movie -> openDetail(movie, null) },
+                            onPlayMovie = playItemSmart,
+                            bottomBarPadding = bottomPad
+                        )
+
+                        AppleTvTab.TV_SHOWS -> TvShowsTabScreen(
+                            seriesFolders = groupedLibrary.seriesFolders,
+                            onOpenDetail = { folder -> openDetail(folder, null) },
+                            onPlaySeries = { folder ->
+                                firstPlayableItem(folder)?.let(playItemSmart)
+                            },
+                            bottomBarPadding = bottomPad
+                        )
+
+                        AppleTvTab.LIBRARY -> LibraryTabScreen(
+                            localFiles = localFiles,
+                            folderLabel = folderLabel,
+                            allCatalogItems = allCatalogItems,
+                            groupedLibrary = groupedLibrary,
+                            downloads = catalogDownloads,
+                            activeDownloadTasks = activeDownloadTasks,
+                            onRescanFolder = onRescanLocalLibrary,
+                            onPlayLocalFile = onPlayLocalFile,
+                            onDeleteLocalFile = { local ->
+                                onDeleteLocalFile(local.mediaStoreUri, local.displayName, null)
+                            },
+                            onPauseDownload = onPauseDownload,
+                            onStartOrResumeDownload = onStartOrResumeDownload,
+                            onOpenDetail = openDetail,
+                            bottomBarPadding = bottomPad
+                        )
+
+                        AppleTvTab.SEARCH -> SearchTabScreen(
+                            groupedLibrary = groupedLibrary,
+                            downloads = catalogDownloads,
+                            onOpenDetail = openDetail,
+                            bottomBarPadding = bottomPad
+                        )
+                    }
+                }
+            }
+        }
+
+        // Apple TV Full-Screen Detail View Overlay
+        AnimatedVisibility(
+            visible = selectedDetailsEntry != null,
+            enter = slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 3 } +
+                fadeIn(tween(200)),
+            exit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 3 } +
+                fadeOut(tween(180))
+        ) {
+            selectedDetailsEntry?.let { entry ->
+                BackHandler {
+                    selectedDetailsEntryKey = null
+                    selectedInitialSeasonNumber = null
+                }
+                DetailScreen(
+                    entry = entry,
+                    folderLabel = folderLabel,
+                    allowedUserId = allowedUserId,
+                    downloads = catalogDownloads,
+                    initialSeasonNumber = selectedInitialSeasonNumber,
+                    onBack = {
+                        selectedDetailsEntryKey = null
+                        selectedInitialSeasonNumber = null
+                    },
+                    onStartOrResumeDownload = onStartOrResumeDownload,
+                    onPauseDownload = onPauseDownload,
+                    onEnqueueBatch = onEnqueueBatch,
+                    onPauseQueue = onPauseQueue,
+                    onCancelQueue = onCancelQueue,
+                    onRenameLocalFile = onRenameLocalFile,
+                    onDeleteLocalFile = onDeleteLocalFile,
+                    onRescanFolder = onRescanLocalLibrary,
+                    onPlayMedia = { item ->
+                        selectedDetailsEntryKey = null
+                        selectedInitialSeasonNumber = null
+                        playItemSmart(item)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppleTvFloatingBottomBar(
+    currentTab: AppleTvTab,
+    activeDownloadsCount: Int,
+    onSelectTab: (AppleTvTab) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF1C1C1E).copy(alpha = 0.86f))
+            .navigationBarsPadding()
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = AppleTvColors.BottomBarBorder)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AppleTvTab.entries.forEach { tab ->
+                val selected = currentTab == tab
+                val tint = if (selected) AppleTvColors.TextPrimary else AppleTvColors.TextSecondary
+                val interactionSource = remember { MutableInteractionSource() }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = { onSelectTab(tab) }
+                        )
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Box {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tab.label,
+                            tint = tint,
+                            modifier = Modifier.size(23.dp)
+                        )
+                        if (tab == AppleTvTab.LIBRARY && activeDownloadsCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 5.dp, y = (-2).dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(AppleTvColors.Emerald)
+                            )
+                        }
+                    }
+                    Text(
+                        text = tab.label,
+                        fontSize = 10.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = tint,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}

@@ -47,7 +47,7 @@ import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.ui.DeleteFileDialog
 import com.nyxplayer.app.ui.DuplicateDownloadDialog
-import com.nyxplayer.app.ui.HomeScreen
+import com.nyxplayer.app.ui.MainNavigation
 import com.nyxplayer.app.ui.PlayerScreen
 import com.nyxplayer.app.ui.RenameFileDialog
 import com.nyxplayer.app.ui.SettingsScreen
@@ -350,7 +350,7 @@ class MainActivity : ComponentActivity() {
                             val folderLabel = remember(libraryFolderUri, localFiles) {
                                 app.localLibraryManager.currentFolderDisplayLabel()
                             }
-                            HomeScreen(
+                            MainNavigation(
                                 mediaItems = mediaItems,
                                 localFiles = localFiles,
                                 folderLabel = folderLabel,
@@ -375,7 +375,6 @@ class MainActivity : ComponentActivity() {
                                 onEnqueueBatch = { items -> app.enqueueOrderedBatch(items) },
                                 onPauseQueue = { app.pauseAllDownloads() },
                                 onCancelQueue = { app.cancelBatchQueue() },
-                                onDeleteCached = { item -> app.chunkDownloadManager.deleteCachedTask(item) },
                                 onRenameLocalFile = { uri, name -> pendingRenameTarget = uri to name },
                                 onDeleteLocalFile = { uri, name, linked ->
                                     pendingDeleteTarget = Triple(uri, name, linked)

@@ -7,78 +7,92 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 
+object AppleTvColors {
+    val Background = Color(0xFF000000)
+    val CardSurface = Color(0xFF1C1C1E)
+    val SecondarySurface = Color(0xFF2C2C2E)
+    val FrostedGlass = Color(0xFF1C1C1E).copy(alpha = 0.78f)
+    val FrostedBorder = Color.White.copy(alpha = 0.14f)
+    val BottomBarBorder = Color.White.copy(alpha = 0.12f)
+    val GlassButtonBg = Color.White.copy(alpha = 0.16f)
+    val TextPrimary = Color(0xFFFFFFFF)
+    val TextSecondary = Color(0xFF8E8E93)
+    val Emerald = Color(0xFF30D158)
+    val Amber = Color(0xFFFFD60A)
+    val ErrorRed = Color(0xFFFF453A)
+    val CyanAccent = Color(0xFF64D2FF)
+}
+
+/**
+ * Legacy compatibility tokens mapped onto the Apple TV OLED palette so existing
+ * Setup/Settings/Share screens seamlessly inherit the pitch-black Apple TV look.
+ */
 object NyxColors {
-    // Matte Charcoal Surfaces
-    val Surface = Color(0xFF16171B)
-    val SurfaceDim = Color(0xFF121316)
-    val SurfaceContainer = Color(0xFF1E1E22)
-    val SurfaceContainerHigh = Color(0xFF28282E)
-    val SurfaceContainerHighest = Color(0xFF32333D)
-    val OutlineVariant = Color(0xFF343642)
-    val Outline = Color(0xFF5C5D6D)
+    val Surface = AppleTvColors.Background
+    val SurfaceDim = Color(0xFF0B0B0C)
+    val SurfaceContainer = AppleTvColors.CardSurface
+    val SurfaceContainerHigh = AppleTvColors.SecondarySurface
+    val SurfaceContainerHighest = Color(0xFF3A3A3C)
+    val OutlineVariant = AppleTvColors.FrostedBorder
+    val Outline = Color(0xFF48484A)
 
-    // Cobalt & Periwinkle
-    val Cobalt = Color(0xFF445EE5)
-    val CobaltPrimary = Color(0xFF344FD7)
-    val CobaltBright = Color(0xFF7187FF)
-    val CobaltSoft = Color(0xFF96A5FF)
-    val PrimaryContainer = Color(0xFF1A2459)
-    val OnPrimaryContainer = Color(0xFFDEE0FF)
+    val Cobalt = Color(0xFF0A84FF)
+    val CobaltPrimary = AppleTvColors.TextPrimary
+    val CobaltBright = AppleTvColors.TextPrimary
+    val CobaltSoft = AppleTvColors.TextSecondary
+    val PrimaryContainer = AppleTvColors.SecondarySurface
+    val OnPrimaryContainer = AppleTvColors.TextPrimary
 
-    // Sky Azure
-    val Azure = Color(0xFF2DB7F2)
-    val AzureBright = Color(0xFF7BD0FF)
-    val SecondaryContainer = Color(0xFF002B3D)
+    val Azure = AppleTvColors.CyanAccent
+    val AzureBright = AppleTvColors.TextPrimary
+    val SecondaryContainer = AppleTvColors.SecondarySurface
 
-    // Mint Teal
-    val Mint = Color(0xFF3CDDC7)
-    val Teal = Color(0xFF00A392)
-    val TertiaryContainer = Color(0xFF00312B)
-    val OnTertiaryContainer = Color(0xFF62FAE3)
+    val Mint = AppleTvColors.Emerald
+    val Teal = AppleTvColors.Emerald
+    val TertiaryContainer = Color(0xFF0C2B16)
+    val OnTertiaryContainer = AppleTvColors.Emerald
 
-    // Warm Amber
-    val AmberTag = Color(0xFFF59E0B)
-    val AmberContainer = Color(0xFF332200)
-    val OnAmberContainer = Color(0xFFFDE68A)
+    val AmberTag = AppleTvColors.Amber
+    val AmberContainer = Color(0xFF2B2305)
+    val OnAmberContainer = AppleTvColors.Amber
 
-    // Text & Error
-    val TextPrimary = Color(0xFFF3F4F8)
-    val TextSecondary = Color(0xFFA9AABB)
-    val ErrorRed = Color(0xFFDE3730)
-    val ErrorContainer = Color(0xFF410002)
-    val OnErrorContainer = Color(0xFFFFDAD6)
+    val TextPrimary = AppleTvColors.TextPrimary
+    val TextSecondary = AppleTvColors.TextSecondary
+    val ErrorRed = AppleTvColors.ErrorRed
+    val ErrorContainer = Color(0xFF3B0E0C)
+    val OnErrorContainer = Color(0xFFFFB4AB)
 }
 
 object NyxTextStyles {
     val TabularMono = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = FontFamily.SansSerif,
         fontFeatureSettings = "tnum"
     )
 }
 
-private val StitchCobaltColorScheme = darkColorScheme(
-    primary = NyxColors.CobaltPrimary,
-    onPrimary = Color.White,
-    primaryContainer = NyxColors.PrimaryContainer,
-    onPrimaryContainer = NyxColors.OnPrimaryContainer,
-    secondary = NyxColors.Azure,
-    onSecondary = Color(0xFF001E2B),
-    secondaryContainer = NyxColors.SecondaryContainer,
-    onSecondaryContainer = NyxColors.AzureBright,
-    tertiary = NyxColors.Mint,
-    onTertiary = Color(0xFF00201C),
-    tertiaryContainer = NyxColors.TertiaryContainer,
-    onTertiaryContainer = NyxColors.OnTertiaryContainer,
-    background = NyxColors.Surface,
-    onBackground = NyxColors.TextPrimary,
-    surface = NyxColors.Surface,
-    onSurface = NyxColors.TextPrimary,
-    surfaceVariant = NyxColors.SurfaceContainer,
-    onSurfaceVariant = NyxColors.TextSecondary,
+private val AppleTvDarkColorScheme = darkColorScheme(
+    primary = AppleTvColors.TextPrimary,
+    onPrimary = AppleTvColors.Background,
+    primaryContainer = AppleTvColors.SecondarySurface,
+    onPrimaryContainer = AppleTvColors.TextPrimary,
+    secondary = AppleTvColors.CyanAccent,
+    onSecondary = AppleTvColors.Background,
+    secondaryContainer = AppleTvColors.CardSurface,
+    onSecondaryContainer = AppleTvColors.TextPrimary,
+    tertiary = AppleTvColors.Emerald,
+    onTertiary = AppleTvColors.Background,
+    tertiaryContainer = Color(0xFF0C2B16),
+    onTertiaryContainer = AppleTvColors.Emerald,
+    background = AppleTvColors.Background,
+    onBackground = AppleTvColors.TextPrimary,
+    surface = AppleTvColors.Background,
+    onSurface = AppleTvColors.TextPrimary,
+    surfaceVariant = AppleTvColors.CardSurface,
+    onSurfaceVariant = AppleTvColors.TextSecondary,
     outline = NyxColors.Outline,
-    outlineVariant = NyxColors.OutlineVariant,
-    error = NyxColors.ErrorRed,
-    onError = Color.White,
+    outlineVariant = AppleTvColors.FrostedBorder,
+    error = AppleTvColors.ErrorRed,
+    onError = AppleTvColors.TextPrimary,
     errorContainer = NyxColors.ErrorContainer,
     onErrorContainer = NyxColors.OnErrorContainer
 )
@@ -88,7 +102,8 @@ fun NyxTheme(
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = StitchCobaltColorScheme,
+        colorScheme = AppleTvDarkColorScheme,
+        typography = AppleTvTypography,
         content = content
     )
 }
