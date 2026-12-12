@@ -178,4 +178,74 @@ class ChunkDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun isFileVerifiedCompleted_rejectsMissingOrUndersizedFiles() {
+        // Stale TDLib cache: isDownloadingCompleted = true, but file missing
+        assertFalse(
+            ChunkDownloadManager.isFileVerifiedCompleted(
+                isDownloadingCompleted = true,
+                localPath = "/cache/missing.mkv",
+                fileExists = false,
+                fileLength = 0L,
+                expectedSize = 800_000_000L,
+                tdFileSize = 800_000_000L
+            )
+        )
+        // Stale 0-byte or partial file
+        assertFalse(
+            ChunkDownloadManager.isFileVerifiedCompleted(
+                isDownloadingCompleted = true,
+                localPath = "/cache/partial.mkv",
+                fileExists = true,
+                fileLength = 1_048_576L,
+                expectedSize = 800_000_000L,
+                tdFileSize = 800_000_000L
+            )
+        )
+        // Valid full file on disk
+        assertTrue(
+            ChunkDownloadManager.isFileVerifiedCompleted(
+                isDownloadingCompleted = true,
+                localPath = "/cache/full.mkv",
+                fileExists = true,
+                fileLength = 800_000_000L,
+                expectedSize = 800_000_000L,
+                tdFileSize = 800_000_000L
+            )
+        )
+    }
+
+    @Test
+    fun exportStreamAndVerify_requiresMatchingWrittenBytes() {
+        val tempDir = createTempDirectory("nyx_export_verify_test").toFile()
+        try {
+            val source = File(tempDir, "movie.mkv").apply {
+                writeBytes(ByteArray(4096) { 0x2A })
+            }
+            val dest = File(tempDir, "exported.mkv")
+
+            val verified = ChunkDownloadManager.exportStreamAndVerify(
+                sourceFile = source,
+                openOutput = { dest.outputStream() },
+                queryWrittenSize = { dest.length() }
+            )
+            assertEquals(4096L, verified)
+            assertEquals(4096L, dest.length())
+
+            var threwOnMismatch = false
+            try {
+                ChunkDownloadManager.exportStreamAndVerify(
+                    sourceFile = source,
+                    openOutput = { dest.outputStream() },
+                    queryWrittenSize = { 0L }
+                )
+            } catch (_: IllegalStateException) {
+                threwOnMismatch = true
+            }
+            assertTrue("Expected exportStreamAndVerify to fail when destination reports 0 bytes", threwOnMismatch)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

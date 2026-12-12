@@ -257,6 +257,7 @@ fun HomeScreen(
         allCatalogItems.mapNotNull { item ->
             val task = catalogDownloads[item.itemKey] ?: return@mapNotNull null
             if (task.status is DownloadStatus.Downloading ||
+                task.status is DownloadStatus.SavingToFolder ||
                 task.status is DownloadStatus.Paused ||
                 task.status is DownloadStatus.FloodWait
             ) {
@@ -1240,10 +1241,10 @@ private fun ActivePosterSpeedBadge(
                 modifier = Modifier.size(12.dp)
             )
             Text(
-                text = if (taskState.status is DownloadStatus.Paused) {
-                    "Paused"
-                } else {
-                    String.format(Locale.US, "%.1f MB/s", speedMb)
+                text = when (taskState.status) {
+                    is DownloadStatus.Paused -> "Paused"
+                    is DownloadStatus.SavingToFolder -> "Saving..."
+                    else -> String.format(Locale.US, "%.1f MB/s", speedMb)
                 },
                 style = NyxTextStyles.TabularMono.copy(
                     fontSize = MaterialTheme.typography.labelSmall.fontSize,

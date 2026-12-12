@@ -52,6 +52,7 @@ sealed interface DownloadStatus {
     data object Idle : DownloadStatus
     data class Queued(val position: Int) : DownloadStatus
     data object Downloading : DownloadStatus
+    data object SavingToFolder : DownloadStatus
     data object Paused : DownloadStatus
     data class FloodWait(val resumeAtEpochMs: Long) : DownloadStatus
     data class Completed(val savedLocation: String) : DownloadStatus
@@ -486,9 +487,15 @@ class ChunkDownloadManager private constructor(
                 }
                 val initialFile = triggerResult.getOrThrow()
 
-                if (isFileCompleted(initialFile)) {
+                if (isFileVerifiedCompleted(initialFile, initialItem.fileSize)) {
                     completedFile = initialFile
                     break
+                } else if (initialFile.local?.isDownloadingCompleted == true) {
+                    // Stale TDLib cache entry (missing or smaller than expected size): purge and re-download from 0
+                    manager.sendRequest(TdApi.DeleteFile(fid))
+                    metaFile.delete()
+                    currentOffset.set(0L)
+                    continue
                 }
 
                 val baselineBytes = maxOf(
@@ -501,97 +508,7 @@ class ChunkDownloadManager private constructor(
                 var lastSampleTimeMs = System.currentTimeMillis()
                 var lastMetaSavedBytes = baselineBytes
 
-                val inFlightWindows = ConcurrentHashMap<Long, ChunkWindow>()
-                val nextWindowOffset = AtomicLong(alignTo128Kb(baselineBytes))
-                val finalTailTriggered = AtomicBoolean(false)
-
                 coroutineScope {
-                    fun scheduleNextWindows(activeFid: Int) {
-                        val completedEnd = currentOffset.get()
-                        val iterator = inFlightWindows.entries.iterator()
-                        while (iterator.hasNext()) {
-                            val entry = iterator.next().value
-                            if (entry.offset + entry.limit <= completedEnd) {
-                                iterator.remove()
-                            }
-                        }
-
-                        while (inFlightWindows.size < PARALLEL_CHUNKS) {
-                            val offset = nextWindowOffset.get()
-                            if (offset >= initialItem.fileSize) {
-                                if (finalTailTriggered.compareAndSet(false, true)) {
-                                    launch {
-                                        awaitGlobalFloodWaitIfNeeded(key, initialItem)
-                                        manager.sendRequest(
-                                            TdApi.DownloadFile(
-                                                currentFileId.get(),
-                                                DOWNLOAD_PRIORITY,
-                                                alignTo128Kb(currentOffset.get()),
-                                                0L,
-                                                false
-                                            )
-                                        )
-                                    }
-                                }
-                                break
-                            }
-                            if (!nextWindowOffset.compareAndSet(offset, offset + CHUNK_SIZE_BYTES)) {
-                                continue
-                            }
-                            val limit = min(CHUNK_SIZE_BYTES, initialItem.fileSize - offset)
-                            val window = ChunkWindow(offset, limit)
-                            inFlightWindows[offset] = window
-                            launch {
-                                awaitGlobalFloodWaitIfNeeded(key, initialItem)
-                                val res = manager.sendRequest(
-                                    TdApi.DownloadFile(
-                                        currentFileId.get(),
-                                        DOWNLOAD_PRIORITY,
-                                        window.offset,
-                                        window.limit,
-                                        false
-                                    )
-                                )
-                                if (res.isFailure) {
-                                    val err = res.exceptionOrNull()
-                                    if (err is TdException && err.code == 429) {
-                                        val waitSec = parseFloodWaitSeconds(err.message) ?: 5L
-                                        triggerGlobalFloodWait(waitSec)
-                                        inFlightWindows.remove(window.offset)
-                                        nextWindowOffset.updateAndGet { cur -> min(cur, window.offset) }
-                                    } else if (err is TdException &&
-                                        err.code == 400 &&
-                                        err.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true)
-                                    ) {
-                                        val refreshed = manager.refreshFileReference(
-                                            initialItem.chatId,
-                                            initialItem.messageId
-                                        )
-                                        if (refreshed != null) {
-                                            currentFileId.set(refreshed)
-                                        }
-                                        inFlightWindows.remove(window.offset)
-                                        nextWindowOffset.updateAndGet { cur -> min(cur, window.offset) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    scheduleNextWindows(fid)
-                    // Always prioritize chunk 0 (256 KB) when starting fresh so prefix bytes flush immediately
-                    if (baselineBytes < MediaSecurityValidator.HEADER_INSPECT_BYTES) {
-                        manager.sendRequest(
-                            TdApi.DownloadFile(
-                                currentFileId.get(),
-                                DOWNLOAD_PRIORITY,
-                                0L,
-                                min(262_144L, initialItem.fileSize),
-                                false
-                            )
-                        )
-                    }
-
                     val watchdogJob = launch {
                         while (true) {
                             delay(WATCHDOG_POLL_MS)
@@ -600,10 +517,15 @@ class ChunkDownloadManager private constructor(
                             if (now - lastProgressAtMs.get() >= STALL_TIMEOUT_MS) {
                                 val activeFid = currentFileId.get()
                                 manager.sendRequest(TdApi.CancelDownloadFile(activeFid, false))
-                                inFlightWindows.clear()
-                                nextWindowOffset.set(alignTo128Kb(currentOffset.get()))
-                                finalTailTriggered.set(false)
-                                scheduleNextWindows(activeFid)
+                                manager.sendRequest(
+                                    TdApi.DownloadFile(
+                                        activeFid,
+                                        DOWNLOAD_PRIORITY,
+                                        currentOffset.get(),
+                                        0L,
+                                        false
+                                    )
+                                )
                                 lastProgressAtMs.set(System.currentTimeMillis())
                             }
                         }
@@ -618,7 +540,6 @@ class ChunkDownloadManager private constructor(
                                 if (downloaded > prev) {
                                     currentOffset.set(downloaded)
                                     lastProgressAtMs.set(System.currentTimeMillis())
-                                    scheduleNextWindows(file.id)
                                 }
 
                                 val localInfo = file.local
@@ -675,7 +596,7 @@ class ChunkDownloadManager private constructor(
                                     }
                                 }
 
-                                isFileCompleted(file)
+                                isFileVerifiedCompleted(file, initialItem.fileSize)
                             }
                             .first()
                     } finally {
@@ -704,10 +625,20 @@ class ChunkDownloadManager private constructor(
                 targetFileNameOverride ?: initialItem.fileName
             )
             val resolvedMime = resolveVideoMimeType(outputName, initialItem.mimeType)
+
+            updateTask(key, initialItem) {
+                it.copy(
+                    status = DownloadStatus.SavingToFolder,
+                    downloadedBytes = sourceFile.length(),
+                    speedBytesPerSec = 0L
+                )
+            }
+
             val publishedResult = publishToDownloads(sourceFile, outputName, resolvedMime)
             metaFile.delete()
             // Only delete TDLib's internal copy after verifying the public/selected folder copy succeeded
             manager.sendRequest(TdApi.DeleteFile(finalFile.id))
+            manager.markLocalSavedUri(key, publishedResult.uri.toString())
             localLibraryManager?.onFilePublished(
                 uri = publishedResult.uri,
                 displayName = outputName,
@@ -734,9 +665,19 @@ class ChunkDownloadManager private constructor(
         }
     }
 
-    private fun isFileCompleted(file: TdApi.File): Boolean {
+    private fun isFileVerifiedCompleted(file: TdApi.File, expectedSize: Long): Boolean {
         val local = file.local ?: return false
-        return local.isDownloadingCompleted && local.path.isNotBlank()
+        val path = local.path
+        if (!local.isDownloadingCompleted || path.isNullOrBlank()) return false
+        val cachedFile = File(path)
+        return isFileVerifiedCompleted(
+            isDownloadingCompleted = local.isDownloadingCompleted,
+            localPath = path,
+            fileExists = cachedFile.exists() && cachedFile.isFile,
+            fileLength = if (cachedFile.exists()) cachedFile.length() else 0L,
+            expectedSize = expectedSize,
+            tdFileSize = file.size
+        )
     }
 
     private fun computeReportedDownloadedBytes(file: TdApi.File, totalSize: Long): Long {
@@ -845,6 +786,36 @@ class ChunkDownloadManager private constructor(
         return queriedSize
     }
 
+    private fun deleteZeroByteLeftoverInSaf(
+        resolver: android.content.ContentResolver,
+        treeUri: Uri,
+        parentDocId: String,
+        targetName: String
+    ) {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+        runCatching {
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (cursor.moveToNext()) {
+                    val docId = if (idCol >= 0) cursor.getString(idCol) else null
+                    val name = if (nameCol >= 0) cursor.getString(nameCol) else null
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else -1L
+                    if (docId != null && name == targetName && size == 0L) {
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        DocumentsContract.deleteDocument(resolver, docUri)
+                    }
+                }
+            }
+        }
+    }
+
     private fun publishToDownloads(
         sourceFile: File,
         outputFileName: String,
@@ -862,18 +833,17 @@ class ChunkDownloadManager private constructor(
                 it.uri == customTree && it.isWritePermission
             }
             if (!hasWriteGrant) {
-                throw IllegalStateException("Selected folder write permission was revoked. Re-select your folder in Settings.")
+                throw IllegalStateException("Selected folder permission lost — re-select folder in Settings")
             }
-            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
-                customTree,
-                DocumentsContract.getTreeDocumentId(customTree)
-            )
+            val treeDocId = DocumentsContract.getTreeDocumentId(customTree)
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(customTree, treeDocId)
+            deleteZeroByteLeftoverInSaf(resolver, customTree, treeDocId, outputFileName)
             val createdUri = DocumentsContract.createDocument(
                 resolver,
                 parentDocUri,
                 resolvedMime,
                 outputFileName
-            ) ?: throw IllegalStateException("Failed to create file in selected folder: $outputFileName")
+            ) ?: throw IllegalStateException("Failed to write file to storage: $outputFileName")
 
             try {
                 val copiedBytes = resolver.openOutputStream(createdUri)?.use { out ->
@@ -961,6 +931,54 @@ class ChunkDownloadManager private constructor(
     )
 
     companion object {
+        internal fun isFileVerifiedCompleted(
+            isDownloadingCompleted: Boolean,
+            localPath: String?,
+            fileExists: Boolean,
+            fileLength: Long,
+            expectedSize: Long,
+            tdFileSize: Long
+        ): Boolean {
+            if (!isDownloadingCompleted || localPath.isNullOrBlank() || !fileExists) {
+                return false
+            }
+            val targetSize = if (expectedSize > 0L) expectedSize else tdFileSize
+            return targetSize > 0L && fileLength >= targetSize
+        }
+
+        internal fun exportStreamAndVerify(
+            sourceFile: File,
+            openOutput: () -> java.io.OutputStream,
+            queryWrittenSize: () -> Long
+        ): Long {
+            val expectedBytes = sourceFile.length()
+            if (!sourceFile.exists() || expectedBytes <= 0L) {
+                throw IllegalStateException("Source file is empty or missing before export")
+            }
+            val copiedBytes = openOutput().use { out ->
+                val buffer = ByteArray(256 * 1024)
+                var total = 0L
+                FileInputStream(sourceFile).use { input ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        total += read
+                    }
+                }
+                out.flush()
+                total
+            }
+            if (copiedBytes != expectedBytes) {
+                throw IllegalStateException("Incomplete copy: $copiedBytes / $expectedBytes bytes")
+            }
+            val verifiedBytes = queryWrittenSize()
+            if (verifiedBytes <= 0L || verifiedBytes != expectedBytes) {
+                throw IllegalStateException("Export verification failed: $verifiedBytes / $expectedBytes bytes")
+            }
+            return verifiedBytes
+        }
+
         private const val DOWNLOAD_PRIORITY = 32
         internal const val PARALLEL_CHUNKS = 4
         internal const val CHUNK_SIZE_BYTES = 1_048_576L // 1 MB (128 KB aligned)

@@ -59,7 +59,8 @@ data class ForwardedMediaItem(
     val posterPath: String? = null,
     val extractedFramePath: String? = null,
     val mediaAlbumId: Long = 0L,
-    val caption: String = ""
+    val caption: String = "",
+    val localSavedUri: String? = null
 ) {
     val itemKey: String get() = "${chatId}_${messageId}"
 }
@@ -258,6 +259,14 @@ class TdlibManager(context: Context) {
                         continuation.resume(Result.success(result as T))
                     }
                 }
+            }
+        }
+    }
+
+    fun markLocalSavedUri(itemKey: String, savedUri: String) {
+        updateAndPersistMediaItems { current ->
+            current.map { item ->
+                if (item.itemKey == itemKey) item.copy(localSavedUri = savedUri) else item
             }
         }
     }
@@ -580,7 +589,8 @@ class TdlibManager(context: Context) {
                     item.copy(
                         thumbnailPath = item.thumbnailPath ?: prev.thumbnailPath,
                         posterPath = item.posterPath ?: prev.posterPath,
-                        extractedFramePath = item.extractedFramePath ?: prev.extractedFramePath
+                        extractedFramePath = item.extractedFramePath ?: prev.extractedFramePath,
+                        localSavedUri = item.localSavedUri ?: prev.localSavedUri
                     )
                 } else {
                     item

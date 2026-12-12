@@ -46,6 +46,7 @@ class CatalogCacheRepository(
                 val framePath = props.getProperty("${prefix}extractedFramePath")?.takeIf { it.isNotBlank() }
                 val albumId = props.getProperty("${prefix}mediaAlbumId")?.toLongOrNull() ?: 0L
                 val caption = props.getProperty("${prefix}caption").orEmpty()
+                val localSavedUri = props.getProperty("${prefix}localSavedUri")?.takeIf { it.isNotBlank() }
 
                 items.add(
                     ForwardedMediaItem(
@@ -62,7 +63,8 @@ class CatalogCacheRepository(
                         posterPath = posterPath,
                         extractedFramePath = framePath,
                         mediaAlbumId = albumId,
-                        caption = caption
+                        caption = caption,
+                        localSavedUri = localSavedUri
                     )
                 )
             }
@@ -94,6 +96,7 @@ class CatalogCacheRepository(
                     if (item.caption.isNotEmpty()) {
                         props.setProperty("${prefix}caption", item.caption)
                     }
+                    item.localSavedUri?.let { props.setProperty("${prefix}localSavedUri", it) }
                     when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
                         is ParsedMediaKind.SeriesEpisode -> {
                             props.setProperty("${prefix}cleanedTitle", parsed.seriesTitle)

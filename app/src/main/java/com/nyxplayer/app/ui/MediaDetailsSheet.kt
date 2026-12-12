@@ -341,6 +341,28 @@ private fun MovieDetailsContent(
         }
 
         when (status) {
+            is DownloadStatus.SavingToFolder -> {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CinemaCyan.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = "Saving to Folder...",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = CinemaCyan
+                        )
+                    }
+                }
+            }
+
             is DownloadStatus.Downloading, is DownloadStatus.FloodWait -> {
                 OutlinedButton(
                     onClick = onPause,
@@ -522,6 +544,7 @@ private fun MovieDetailsContent(
                     is DownloadStatus.Idle -> "Ready"
                     is DownloadStatus.Queued -> "Queued #${status.position}"
                     is DownloadStatus.Downloading -> "Downloading"
+                    is DownloadStatus.SavingToFolder -> "Saving to Folder..."
                     is DownloadStatus.Paused -> "Paused"
                     is DownloadStatus.FloodWait -> "Rate Limited"
                     is DownloadStatus.Completed -> "Saved to Downloads"
@@ -1222,7 +1245,7 @@ private fun DetailsEpisodeCard(
                         }
                     }
 
-                    is DownloadStatus.Queued -> Unit
+                    is DownloadStatus.Queued, is DownloadStatus.SavingToFolder -> Unit
 
                     is DownloadStatus.Idle, is DownloadStatus.Paused, is DownloadStatus.Error -> {
                         OutlinedButton(
