@@ -50,6 +50,8 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -57,13 +59,11 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -95,10 +95,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -111,10 +115,10 @@ import androidx.media3.ui.PlayerView
 import com.nyxplayer.app.NyxApplication
 import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
+import com.nyxplayer.app.download.EtaFormatter
 import com.nyxplayer.app.player.TdlibStreamingDataSource
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.tdlib.TdlibManager
-import com.nyxplayer.app.ui.theme.NyxColors
 import com.nyxplayer.app.ui.theme.NyxTextStyles
 import kotlinx.coroutines.delay
 import java.io.File
@@ -144,6 +148,7 @@ private data class TrackChoice(
     val group: Tracks.Group,
     val trackIndex: Int,
     val label: String,
+    val shortLabel: String,
     val isSelected: Boolean
 )
 
@@ -165,6 +170,32 @@ fun PlayerScreen(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+
+    var isFullscreenMode by remember { mutableStateOf(isLandscape) }
+    LaunchedEffect(isLandscape) {
+        isFullscreenMode = isLandscape
+    }
+
+    // Immersive system bars in fullscreen / landscape
+    DisposableEffect(activity, isFullscreenMode) {
+        val window = activity?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (isFullscreenMode) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
 
     var streamSpeedBytesPerSec by remember { mutableLongStateOf(0L) }
     var streamBufferedBytes by remember { mutableLongStateOf(0L) }
@@ -240,6 +271,19 @@ fun PlayerScreen(
         )
     }
 
+    val audioChoices = remember(currentTracks) {
+        extractTrackChoices(currentTracks, C.TRACK_TYPE_AUDIO)
+    }
+    val subtitleChoices = remember(currentTracks) {
+        extractTrackChoices(currentTracks, C.TRACK_TYPE_TEXT)
+    }
+    val activeAudioLabel = remember(audioChoices) {
+        audioChoices.firstOrNull { it.isSelected }?.shortLabel ?: "Audio"
+    }
+    val activeSubtitleLabel = remember(subtitleChoices) {
+        subtitleChoices.firstOrNull { it.isSelected }?.shortLabel ?: "Sub: Off"
+    }
+
     DisposableEffect(exoPlayer) {
         app?.registerActivePlayer(exoPlayer)
         val listener = object : Player.Listener {
@@ -296,8 +340,8 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(hudVisible, isPlaying, isLocked, activeSheet, isLandscape) {
-        if (isLandscape && hudVisible && isPlaying && activeSheet == null) {
+    LaunchedEffect(hudVisible, isPlaying, isLocked, activeSheet, isFullscreenMode) {
+        if (isFullscreenMode && hudVisible && isPlaying && activeSheet == null) {
             delay(3_500L)
             hudVisible = false
         }
@@ -307,6 +351,16 @@ fun PlayerScreen(
         if (seekFeedbackText != null) {
             delay(700L)
             seekFeedbackText = null
+        }
+    }
+
+    val toggleFullscreen = {
+        val next = !isFullscreenMode
+        isFullscreenMode = next
+        activity?.requestedOrientation = if (next) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
     }
 
@@ -342,8 +396,10 @@ fun PlayerScreen(
     } else {
         "${bufferedAheadSec}s buffered"
     }
-    val extBadge = item.fileName.substringAfterLast('.', "VIDEO").uppercase(Locale.US)
-    val techSubtitle = "$extBadge • ${formatFileSize(item.fileSize)}"
+    val techTags = remember(item.fileName, item.fileSize) {
+        (EtaFormatter.extractTechnicalTags(item.fileName) + formatFileSize(item.fileSize))
+            .joinToString(" • ")
+    }
 
     var stageWidthPx by remember { mutableIntStateOf(1) }
 
@@ -391,8 +447,8 @@ fun PlayerScreen(
             )
         }
 
-    if (isLandscape) {
-        // Landscape 16:9 Edge-to-Edge Cinema Mode
+    if (isFullscreenMode) {
+        // Dedicated Edge-to-Edge Fullscreen Cinema Player
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -446,8 +502,7 @@ fun PlayerScreen(
                 exit = fadeOut(),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(16.dp)
+                    .padding(20.dp)
             ) {
                 CinemaGlassPill(modifier = Modifier.clickable { isLocked = false }) {
                     Row(
@@ -477,11 +532,10 @@ fun PlayerScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // Top & Bottom Scrims (#0A0B0F 80% -> 0%)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp)
+                            .height(130.dp)
                             .align(Alignment.TopCenter)
                             .background(
                                 Brush.verticalGradient(
@@ -492,11 +546,11 @@ fun PlayerScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(180.dp)
+                            .height(170.dp)
                             .align(Alignment.BottomCenter)
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Transparent, ScrimBlack.copy(alpha = 0.82f))
+                                    listOf(Color.Transparent, ScrimBlack.copy(alpha = 0.85f))
                                 )
                             )
                     )
@@ -506,8 +560,7 @@ fun PlayerScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -523,23 +576,22 @@ fun PlayerScreen(
                                     tint = TextWhite
                                 )
                             }
-                            Text(
-                                text = item.fileName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = TextWhite,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            CinemaGlassPill {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = techSubtitle,
+                                    text = item.fileName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = techTags,
                                     style = NyxTextStyles.TabularMono.copy(
                                         fontSize = MaterialTheme.typography.labelSmall.fontSize,
                                         color = TextMuted
                                     ),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -600,12 +652,11 @@ fun PlayerScreen(
                         )
                     }
 
-                    // Bottom Scrubber & Action Chips
+                    // Bottom Scrubber & Fixed Action Chips
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
                             .padding(horizontal = 24.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -624,9 +675,11 @@ fun PlayerScreen(
                             }
                         )
                         PlayerChipsRow(
+                            audioLabel = activeAudioLabel,
+                            subtitleLabel = activeSubtitleLabel,
                             playbackSpeed = playbackSpeed,
                             aspectMode = aspectMode,
-                            verboseLabels = true,
+                            isFullscreen = true,
                             onAudioClick = { activeSheet = PlayerSheetType.AUDIO },
                             onSubtitleClick = { activeSheet = PlayerSheetType.SUBTITLES },
                             onSpeedClick = { activeSheet = PlayerSheetType.SPEED },
@@ -634,6 +687,7 @@ fun PlayerScreen(
                                 val modes = AspectMode.entries
                                 aspectMode = modes[(modes.indexOf(aspectMode) + 1) % modes.size]
                             },
+                            onToggleFullscreen = toggleFullscreen,
                             onPipClick = { enterPipMode(activity) }
                         )
                     }
@@ -641,7 +695,7 @@ fun PlayerScreen(
             }
         }
     } else {
-        // Portrait Redesign Layout matching 3c._streaming_video_player_portrait_redesign
+        // Portrait Mode with Dedicated Fullscreen Button & Fixed Non-Jumping Layout
         Column(
             modifier = modifier
                 .fillMaxSize()
@@ -654,7 +708,7 @@ fun PlayerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
@@ -684,7 +738,7 @@ fun PlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = techSubtitle,
+                                text = techTags,
                                 style = NyxTextStyles.TabularMono.copy(
                                     fontSize = MaterialTheme.typography.labelSmall.fontSize,
                                     color = TextMuted
@@ -716,9 +770,7 @@ fun PlayerScreen(
                     )
 
                     CinemaGlassPill(
-                        modifier = Modifier.clickable {
-                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                        }
+                        modifier = Modifier.clickable(onClick = toggleFullscreen)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -726,17 +778,15 @@ fun PlayerScreen(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.ScreenRotation,
-                                contentDescription = "Switch to landscape",
-                                tint = TextMuted,
-                                modifier = Modifier.size(15.dp)
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Fullscreen",
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "16:9",
-                                style = NyxTextStyles.TabularMono.copy(
-                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                    color = TextMuted
-                                )
+                                text = "Fullscreen",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextWhite
                             )
                         }
                     }
@@ -829,12 +879,12 @@ fun PlayerScreen(
                 }
             }
 
-            // Bottom Dual-Layer Scrubber, Chips & Stream Health Card
+            // Bottom Dual-Layer Scrubber, Fixed-Layout Chips & Stream Health Card
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 ScrubberAndTimestamps(
                     currentPositionMs = currentPositionMs,
@@ -852,9 +902,11 @@ fun PlayerScreen(
                 )
 
                 PlayerChipsRow(
+                    audioLabel = activeAudioLabel,
+                    subtitleLabel = activeSubtitleLabel,
                     playbackSpeed = playbackSpeed,
                     aspectMode = aspectMode,
-                    verboseLabels = false,
+                    isFullscreen = false,
                     onAudioClick = { activeSheet = PlayerSheetType.AUDIO },
                     onSubtitleClick = { activeSheet = PlayerSheetType.SUBTITLES },
                     onSpeedClick = { activeSheet = PlayerSheetType.SPEED },
@@ -862,6 +914,7 @@ fun PlayerScreen(
                         val modes = AspectMode.entries
                         aspectMode = modes[(modes.indexOf(aspectMode) + 1) % modes.size]
                     },
+                    onToggleFullscreen = toggleFullscreen,
                     onPipClick = { enterPipMode(activity) }
                 )
 
@@ -896,7 +949,7 @@ fun PlayerScreen(
                                 )
                                 Text(
                                     text = if (localCompletedUri != null) {
-                                        "Local MediaStore Playback"
+                                        "Local File Playback"
                                     } else {
                                         "TDLib Progressive Stream"
                                     },
@@ -942,12 +995,9 @@ fun PlayerScreen(
         ) {
             when (activeSheet) {
                 PlayerSheetType.AUDIO -> {
-                    val audioTracks = remember(currentTracks) {
-                        extractTrackChoices(currentTracks, C.TRACK_TYPE_AUDIO)
-                    }
                     TrackSelectionSheetContent(
                         title = "Audio Track",
-                        tracks = audioTracks,
+                        tracks = audioChoices,
                         includeDisableOption = false,
                         onSelectTrack = { choice ->
                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
@@ -966,12 +1016,9 @@ fun PlayerScreen(
                 }
 
                 PlayerSheetType.SUBTITLES -> {
-                    val subtitleTracks = remember(currentTracks) {
-                        extractTrackChoices(currentTracks, C.TRACK_TYPE_TEXT)
-                    }
                     TrackSelectionSheetContent(
                         title = "Subtitle Track",
-                        tracks = subtitleTracks,
+                        tracks = subtitleChoices,
                         includeDisableOption = true,
                         onSelectTrack = { choice ->
                             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
@@ -1272,19 +1319,23 @@ private fun ScrubberAndTimestamps(
     val shownPosMs = if (isScrubbing) (scrubFraction * safeDuration).toLong() else currentPositionMs
     val remainingMs = (durationMs - shownPosMs).coerceAtLeast(0L)
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (isScrubbing) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                CinemaGlassPill(
-                    modifier = Modifier.align(Alignment.Center)
-                ) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        // Fixed 24.dp slot so the scrub bar never jumps vertically when scrubbing starts/stops
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isScrubbing) {
+                CinemaGlassPill {
                     Text(
                         text = formatDurationMs(shownPosMs),
                         style = NyxTextStyles.TabularMono.copy(
                             fontSize = MaterialTheme.typography.labelSmall.fontSize,
                             color = ElectricCyan
                         ),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -1323,13 +1374,16 @@ private fun ScrubberAndTimestamps(
 
 @Composable
 private fun PlayerChipsRow(
+    audioLabel: String,
+    subtitleLabel: String,
     playbackSpeed: Float,
     aspectMode: AspectMode,
-    verboseLabels: Boolean,
+    isFullscreen: Boolean,
     onAudioClick: () -> Unit,
     onSubtitleClick: () -> Unit,
     onSpeedClick: () -> Unit,
     onAspectClick: () -> Unit,
+    onToggleFullscreen: () -> Unit,
     onPipClick: () -> Unit
 ) {
     Row(
@@ -1342,26 +1396,32 @@ private fun PlayerChipsRow(
         HudChip(
             icon = Icons.Default.GraphicEq,
             iconTint = ElectricCyan,
-            label = if (verboseLabels) "Audio" else "Audio",
+            label = audioLabel,
             onClick = onAudioClick
         )
         HudChip(
             icon = Icons.Default.Subtitles,
             iconTint = SoftViolet,
-            label = "Subtitles",
+            label = subtitleLabel,
             onClick = onSubtitleClick
         )
         HudChip(
             icon = Icons.Default.Speed,
             iconTint = EmeraldHealthy,
-            label = if (verboseLabels) "Speed (${playbackSpeed}x)" else "${playbackSpeed}x",
+            label = "${playbackSpeed}x",
             onClick = onSpeedClick
         )
         HudChip(
             icon = Icons.Default.AspectRatio,
             iconTint = TextMuted,
-            label = if (verboseLabels) "Aspect Ratio (${aspectMode.label})" else aspectMode.label,
+            label = aspectMode.label,
             onClick = onAspectClick
+        )
+        HudChip(
+            icon = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+            iconTint = ElectricCyan,
+            label = if (isFullscreen) "Exit Full" else "Full",
+            onClick = onToggleFullscreen
         )
         CinemaGlassPill(
             modifier = Modifier
@@ -1391,9 +1451,9 @@ private fun HudChip(
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Icon(
                 imageVector = icon,
@@ -1404,7 +1464,8 @@ private fun HudChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = TextWhite
+                color = TextWhite,
+                maxLines = 1
             )
         }
     }
@@ -1578,6 +1639,87 @@ private fun enterPipMode(activity: Activity?) {
     }
 }
 
+private val ISO_LANG_NAMES = mapOf(
+    "eng" to "English", "en" to "English",
+    "hin" to "Hindi", "hi" to "Hindi",
+    "jpn" to "Japanese", "ja" to "Japanese",
+    "kor" to "Korean", "ko" to "Korean",
+    "spa" to "Spanish", "es" to "Spanish",
+    "fre" to "French", "fra" to "French", "fr" to "French",
+    "ger" to "German", "deu" to "German", "de" to "German",
+    "ita" to "Italian", "it" to "Italian",
+    "por" to "Portuguese", "pt" to "Portuguese",
+    "rus" to "Russian", "ru" to "Russian",
+    "ara" to "Arabic", "ar" to "Arabic",
+    "tam" to "Tamil", "ta" to "Tamil",
+    "tel" to "Telugu", "te" to "Telugu",
+    "mal" to "Malayalam", "ml" to "Malayalam"
+)
+
+private fun resolveLanguageName(code: String?): String? {
+    val clean = code?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() && it != "und" }
+        ?: return null
+    return ISO_LANG_NAMES[clean] ?: Locale.forLanguageTag(clean).displayLanguage
+        .takeIf { it.isNotBlank() && !it.equals(clean, ignoreCase = true) }
+        ?: clean.uppercase(Locale.US)
+}
+
+private fun formatAudioCodec(mime: String?): String? {
+    return when (mime?.lowercase(Locale.US)) {
+        "audio/eac3", "audio/eac3-joc" -> "EAC3"
+        "audio/ac3" -> "AC3"
+        "audio/mp4a-latm" -> "AAC"
+        "audio/vnd.dts", "audio/vnd.dts.hd" -> "DTS"
+        "audio/opus" -> "Opus"
+        "audio/flac" -> "FLAC"
+        else -> null
+    }
+}
+
+private fun formatSubtitleCodec(mime: String?): String? {
+    return when (mime?.lowercase(Locale.US)) {
+        "application/x-subrip" -> "SRT"
+        "text/x-ssa", "text/x-ass" -> "ASS"
+        "text/vtt" -> "VTT"
+        "application/pgs" -> "PGS"
+        "application/dvbsubs" -> "DVB"
+        else -> null
+    }
+}
+
+private fun buildTrackLabels(format: Format, trackType: Int, index: Int): Pair<String, String> {
+    val langName = resolveLanguageName(format.language)
+    val rawLabel = format.label?.trim()?.takeIf { it.isNotBlank() }
+
+    val baseTitle = when {
+        langName != null && rawLabel != null && !rawLabel.equals(langName, ignoreCase = true) ->
+            "$langName ($rawLabel)"
+        langName != null -> langName
+        rawLabel != null -> rawLabel
+        else -> if (trackType == C.TRACK_TYPE_AUDIO) "Audio $index" else "Subtitle $index"
+    }
+
+    return if (trackType == C.TRACK_TYPE_AUDIO) {
+        val ch = when (format.channelCount) {
+            1 -> "Mono"
+            2 -> "Stereo"
+            6 -> "5.1"
+            8 -> "7.1"
+            else -> null
+        }
+        val codec = formatAudioCodec(format.sampleMimeType)
+        val extra = listOfNotNull(ch, codec).joinToString(" ")
+        val full = if (extra.isNotBlank()) "$baseTitle • $extra" else baseTitle
+        val short = listOfNotNull(langName ?: baseTitle, ch).joinToString(" ")
+        full to short
+    } else {
+        val subFmt = formatSubtitleCodec(format.sampleMimeType)
+        val full = if (subFmt != null) "$baseTitle • $subFmt" else baseTitle
+        val short = listOfNotNull(langName ?: baseTitle, subFmt).joinToString(" ")
+        full to short
+    }
+}
+
 private fun extractTrackChoices(tracks: Tracks, trackType: Int): List<TrackChoice> {
     val result = mutableListOf<TrackChoice>()
     var counter = 1
@@ -1586,16 +1728,13 @@ private fun extractTrackChoices(tracks: Tracks, trackType: Int): List<TrackChoic
         for (i in 0 until group.length) {
             if (!group.isTrackSupported(i)) continue
             val format = group.getTrackFormat(i)
-            val lang = format.language?.takeIf { it.isNotBlank() && it != "und" }
-            val label = buildString {
-                append(format.label ?: "Track $counter")
-                if (lang != null) append(" (${lang.uppercase(Locale.US)})")
-            }
+            val (fullLabel, shortLabel) = buildTrackLabels(format, trackType, counter)
             result.add(
                 TrackChoice(
                     group = group,
                     trackIndex = i,
-                    label = label,
+                    label = fullLabel,
+                    shortLabel = shortLabel,
                     isSelected = group.isTrackSelected(i)
                 )
             )
