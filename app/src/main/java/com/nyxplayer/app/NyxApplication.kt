@@ -7,14 +7,17 @@ import com.nyxplayer.app.data.UserCredentials
 import com.nyxplayer.app.download.ChunkDownloadManager
 import com.nyxplayer.app.download.DownloadForegroundService
 import com.nyxplayer.app.download.DownloadStatus
+import com.nyxplayer.app.storage.LocalLibraryManager
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.tdlib.TdlibManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 
 class NyxApplication : Application() {
 
@@ -24,6 +27,9 @@ class NyxApplication : Application() {
         private set
 
     lateinit var tdlibManager: TdlibManager
+        private set
+
+    lateinit var localLibraryManager: LocalLibraryManager
         private set
 
     lateinit var chunkDownloadManager: ChunkDownloadManager
@@ -55,7 +61,12 @@ class NyxApplication : Application() {
         super.onCreate()
         credentialsRepository = CredentialsRepository(this)
         tdlibManager = TdlibManager(this)
-        chunkDownloadManager = ChunkDownloadManager(this, tdlibManager)
+        localLibraryManager = LocalLibraryManager(this)
+        chunkDownloadManager = ChunkDownloadManager(this, tdlibManager, localLibraryManager)
+
+        appScope.launch {
+            localLibraryManager.scanLibrary()
+        }
 
         credentialsRepository.credentialsFlow
             .distinctUntilChanged()
@@ -69,12 +80,25 @@ class NyxApplication : Application() {
                 chunkDownloadManager.restoreCheckpoints(items)
             }
             .launchIn(appScope)
+
+        combine(tdlibManager.mediaItems, localLibraryManager.localFiles) { items, locals ->
+            items to locals
+        }
+            .onEach { (items, locals) ->
+                chunkDownloadManager.syncWithLocalLibrary(items, locals)
+            }
+            .launchIn(appScope)
     }
 
-    fun startOrResumeDownload(item: ForwardedMediaItem) {
-        chunkDownloadManager.startOrResume(item)
+    fun startOrResumeDownload(
+        item: ForwardedMediaItem,
+        targetFileNameOverride: String? = null
+    ) {
+        chunkDownloadManager.startOrResume(item, targetFileNameOverride)
         val status = chunkDownloadManager.downloads.value[item.itemKey]?.status
-        if (status !is DownloadStatus.Error && status !is DownloadStatus.Completed) {
+        if (status !is DownloadStatus.Error &&
+            (targetFileNameOverride != null || status !is DownloadStatus.Completed)
+        ) {
             DownloadForegroundService.start(this)
         }
     }

@@ -1,10 +1,16 @@
 package com.nyxplayer.app
 
+import android.app.Activity
+import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,6 +20,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -26,9 +33,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nyxplayer.app.data.CredentialsLoadState
+import com.nyxplayer.app.storage.FileOpResult
+import com.nyxplayer.app.storage.LocalMediaFile
 import com.nyxplayer.app.tdlib.ConnectionState
+import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import com.nyxplayer.app.ui.DeleteFileDialog
+import com.nyxplayer.app.ui.DuplicateDownloadDialog
 import com.nyxplayer.app.ui.HomeScreen
 import com.nyxplayer.app.ui.PlayerScreen
+import com.nyxplayer.app.ui.RenameFileDialog
 import com.nyxplayer.app.ui.SettingsScreen
 import com.nyxplayer.app.ui.SetupScreen
 import com.nyxplayer.app.ui.theme.NyxColors
@@ -50,6 +63,8 @@ class MainActivity : ComponentActivity() {
                     .collectAsStateWithLifecycle()
                 val mediaItems by app.tdlibManager.mediaItems
                     .collectAsStateWithLifecycle()
+                val localFiles by app.localLibraryManager.localFiles
+                    .collectAsStateWithLifecycle()
                 val downloads by app.chunkDownloadManager.downloads
                     .collectAsStateWithLifecycle()
                 val batteryBannerDismissed by app.credentialsRepository.batteryBannerDismissedFlow
@@ -59,6 +74,77 @@ class MainActivity : ComponentActivity() {
                 var isShowingSettings by rememberSaveable { mutableStateOf(false) }
                 var isEditingSettings by rememberSaveable { mutableStateOf(false) }
                 var activePlayerItemKey by rememberSaveable { mutableStateOf<String?>(null) }
+                var activeLocalFileUri by rememberSaveable { mutableStateOf<String?>(null) }
+
+                var pendingDuplicateItem by remember { mutableStateOf<ForwardedMediaItem?>(null) }
+                var pendingRenameTarget by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+                var pendingDeleteTarget by remember {
+                    mutableStateOf<Triple<Uri, String, ForwardedMediaItem?>?>(null)
+                }
+                var pendingRetryAction by remember { mutableStateOf<(suspend () -> Unit)?>(null) }
+
+                val recoverableLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartIntentSenderForResult()
+                ) { result ->
+                    if (result.resultCode == Activity.RESULT_OK) {
+                        val retry = pendingRetryAction
+                        pendingRetryAction = null
+                        if (retry != null) {
+                            scope.launch { retry() }
+                        }
+                    } else {
+                        pendingRetryAction = null
+                    }
+                }
+
+                fun performRename(uri: Uri, originalName: String, newName: String) {
+                    scope.launch {
+                        when (val res = app.localLibraryManager.renameFile(uri, originalName, newName)) {
+                            is FileOpResult.Success -> {
+                                Toast.makeText(this@MainActivity, "Renamed", Toast.LENGTH_SHORT).show()
+                            }
+                            is FileOpResult.NeedsPermission -> {
+                                pendingRetryAction = {
+                                    app.localLibraryManager.renameFile(uri, originalName, newName)
+                                }
+                                recoverableLauncher.launch(
+                                    IntentSenderRequest.Builder(res.intentSender).build()
+                                )
+                            }
+                            is FileOpResult.Error -> {
+                                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+
+                fun performDelete(uri: Uri, linkedItem: ForwardedMediaItem?) {
+                    scope.launch {
+                        when (val res = app.localLibraryManager.deleteFile(uri)) {
+                            is FileOpResult.Success -> {
+                                if (linkedItem != null) {
+                                    app.chunkDownloadManager.deleteCachedTask(linkedItem)
+                                }
+                                Toast.makeText(this@MainActivity, "File deleted", Toast.LENGTH_SHORT).show()
+                            }
+                            is FileOpResult.NeedsPermission -> {
+                                pendingRetryAction = {
+                                    if (app.localLibraryManager.deleteFile(uri) is FileOpResult.Success &&
+                                        linkedItem != null
+                                    ) {
+                                        app.chunkDownloadManager.deleteCachedTask(linkedItem)
+                                    }
+                                }
+                                recoverableLauncher.launch(
+                                    IntentSenderRequest.Builder(res.intentSender).build()
+                                )
+                            }
+                            is FileOpResult.Error -> {
+                                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
 
                 LaunchedEffect(connectionState) {
                     if (connectionState is ConnectionState.Connected) {
@@ -68,6 +154,9 @@ class MainActivity : ComponentActivity() {
 
                 val activePlayerItem = activePlayerItemKey?.let { key ->
                     mediaItems.firstOrNull { it.itemKey == key }
+                }
+                val activeLocalFile: LocalMediaFile? = activeLocalFileUri?.let { uriStr ->
+                    localFiles.firstOrNull { it.mediaStoreUri.toString() == uriStr }
                 }
 
                 when (val loadState = credentialsLoadState) {
@@ -107,6 +196,7 @@ class MainActivity : ComponentActivity() {
                             val observer = LifecycleEventObserver { _, event ->
                                 if (event == Lifecycle.Event.ON_START) {
                                     app.tdlibManager.ensureStarted(loadState.credentials)
+                                    scope.launch { app.localLibraryManager.scanLibrary() }
                                 }
                             }
                             lifecycleOwner.lifecycle.addObserver(observer)
@@ -123,6 +213,27 @@ class MainActivity : ComponentActivity() {
                                     downloadTaskState = downloads[activePlayerItem.itemKey],
                                     tdlibManager = app.tdlibManager,
                                     onBack = { activePlayerItemKey = null }
+                                )
+                            }
+
+                            activeLocalFile != null -> {
+                                BackHandler { activeLocalFileUri = null }
+                                val syntheticItem = ForwardedMediaItem(
+                                    chatId = 0L,
+                                    messageId = activeLocalFile.dateModifiedSec,
+                                    fileId = 0,
+                                    fileName = activeLocalFile.displayName,
+                                    fileSize = activeLocalFile.sizeBytes,
+                                    mimeType = activeLocalFile.mimeType,
+                                    senderUserId = 0L,
+                                    receivedAtEpochSec = activeLocalFile.dateModifiedSec.toInt()
+                                )
+                                PlayerScreen(
+                                    item = syntheticItem,
+                                    downloadTaskState = null,
+                                    tdlibManager = app.tdlibManager,
+                                    directPlayUri = activeLocalFile.mediaStoreUri,
+                                    onBack = { activeLocalFileUri = null }
                                 )
                             }
 
@@ -168,6 +279,7 @@ class MainActivity : ComponentActivity() {
                             else -> {
                                 HomeScreen(
                                     mediaItems = mediaItems,
+                                    localFiles = localFiles,
                                     downloads = downloads,
                                     connectionState = connectionState,
                                     allowedUserId = loadState.credentials.allowedUserId,
@@ -175,15 +287,69 @@ class MainActivity : ComponentActivity() {
                                     onDismissBatteryBanner = {
                                         scope.launch { app.dismissBatteryBanner() }
                                     },
-                                    onStartOrResumeDownload = { item -> app.startOrResumeDownload(item) },
+                                    onRescanLocalLibrary = {
+                                        scope.launch { app.localLibraryManager.scanLibrary() }
+                                    },
+                                    onStartOrResumeDownload = { item ->
+                                        if (app.localLibraryManager.isDuplicate(item)) {
+                                            pendingDuplicateItem = item
+                                        } else {
+                                            app.startOrResumeDownload(item)
+                                        }
+                                    },
                                     onPauseDownload = { itemKey -> app.pauseDownload(itemKey) },
                                     onDeleteCached = { item -> app.chunkDownloadManager.deleteCachedTask(item) },
+                                    onRenameLocalFile = { uri, name -> pendingRenameTarget = uri to name },
+                                    onDeleteLocalFile = { uri, name, linked ->
+                                        pendingDeleteTarget = Triple(uri, name, linked)
+                                    },
                                     onPlayMedia = { item -> activePlayerItemKey = item.itemKey },
+                                    onPlayLocalFile = { local ->
+                                        activeLocalFileUri = local.mediaStoreUri.toString()
+                                    },
                                     onOpenSettings = { isShowingSettings = true }
                                 )
                             }
                         }
                     }
+                }
+
+                pendingDuplicateItem?.let { dupItem ->
+                    DuplicateDownloadDialog(
+                        item = dupItem,
+                        onPlayExisting = {
+                            pendingDuplicateItem = null
+                            activePlayerItemKey = dupItem.itemKey
+                        },
+                        onDownloadDuplicate = {
+                            pendingDuplicateItem = null
+                            val dupName = app.localLibraryManager.buildNextDuplicateFileName(dupItem.fileName)
+                            app.startOrResumeDownload(dupItem, targetFileNameOverride = dupName)
+                        },
+                        onDismiss = { pendingDuplicateItem = null }
+                    )
+                }
+
+                pendingRenameTarget?.let { (uri, oldName) ->
+                    RenameFileDialog(
+                        currentName = oldName,
+                        onConfirm = { newName ->
+                            pendingRenameTarget = null
+                            performRename(uri, oldName, newName)
+                        },
+                        onDismiss = { pendingRenameTarget = null }
+                    )
+                }
+
+                pendingDeleteTarget?.let { (uri, fileName, linkedItem) ->
+                    DeleteFileDialog(
+                        fileName = fileName,
+                        onConfirm = {
+                            pendingDeleteTarget = null
+                            performDelete(uri, linkedItem)
+                        },
+                        onDismiss = { pendingDeleteTarget = null }
+                    )
                 }
             }
         }

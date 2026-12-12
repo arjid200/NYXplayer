@@ -41,12 +41,15 @@ import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import com.nyxplayer.app.storage.LocalMediaFile
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -101,22 +104,28 @@ private enum class CatalogFilter(val label: String) {
     ALL("All"),
     MOVIES("Movies"),
     SERIES("Series"),
-    DOWNLOADING("Downloading")
+    DOWNLOADING("Downloading"),
+    LOCAL("Local")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     mediaItems: List<ForwardedMediaItem>,
+    localFiles: List<LocalMediaFile>,
     downloads: Map<String, DownloadTaskState>,
     connectionState: ConnectionState,
     allowedUserId: Long,
     batteryBannerDismissed: Boolean,
     onDismissBatteryBanner: () -> Unit,
+    onRescanLocalLibrary: () -> Unit,
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
     onPauseDownload: (String) -> Unit,
     onDeleteCached: (ForwardedMediaItem) -> Unit,
+    onRenameLocalFile: (Uri, String) -> Unit,
+    onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
     onPlayMedia: (ForwardedMediaItem) -> Unit,
+    onPlayLocalFile: (LocalMediaFile) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -266,6 +275,7 @@ fun HomeScreen(
                         CatalogFilter.MOVIES -> groupedLibrary.movies.size
                         CatalogFilter.SERIES -> groupedLibrary.seriesFolders.size
                         CatalogFilter.DOWNLOADING -> activeDownloadTasks.size
+                        CatalogFilter.LOCAL -> localFiles.size
                     }
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -287,7 +297,7 @@ fun HomeScreen(
                 }
             }
 
-            if (mediaItems.isEmpty()) {
+            if (mediaItems.isEmpty() && selectedFilter != CatalogFilter.LOCAL) {
                 EmptyCatalogState(
                     title = "Your Cinema Bot is Ready",
                     subtitle = "Forward any movie or TV series episode to your Telegram bot to populate your catalog.",
@@ -497,6 +507,49 @@ fun HomeScreen(
                             }
                         }
                     }
+
+                    CatalogFilter.LOCAL -> {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            StorageSummaryHeader(
+                                localFiles = localFiles,
+                                onRescan = onRescanLocalLibrary,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            )
+                            if (localFiles.isEmpty()) {
+                                EmptyCatalogState(
+                                    title = "No Local Files Yet",
+                                    subtitle = "Files saved to Downloads/NyxPlayer appear here even offline or after reinstalling.",
+                                    allowedUserId = 0L,
+                                    onOpenSettings = onOpenSettings
+                                )
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(
+                                        items = localFiles,
+                                        key = { "local_${it.mediaStoreUri}" }
+                                    ) { local ->
+                                        LocalFileManageCard(
+                                            local = local,
+                                            onPlay = { onPlayLocalFile(local) },
+                                            onRename = {
+                                                onRenameLocalFile(local.mediaStoreUri, local.displayName)
+                                            },
+                                            onDelete = {
+                                                onDeleteLocalFile(local.mediaStoreUri, local.displayName, null)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -514,8 +567,99 @@ fun HomeScreen(
             onStartOrResumeDownload = onStartOrResumeDownload,
             onPauseDownload = onPauseDownload,
             onDeleteCached = onDeleteCached,
+            onRenameLocalFile = onRenameLocalFile,
+            onDeleteLocalFile = onDeleteLocalFile,
             onPlayMedia = onPlayMedia
         )
+    }
+}
+
+@Composable
+private fun LocalFileManageCard(
+    local: LocalMediaFile,
+    onPlay: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = CinemaCardBg),
+        border = BorderStroke(1.dp, CinemaHairline)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = local.displayName,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = CinemaTextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${formatFileSize(local.sizeBytes)} • Downloads/NyxPlayer",
+                style = NyxTextStyles.TabularMono.copy(
+                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                    color = CinemaEmerald
+                )
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onPlay,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CinemaViolet,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Play", style = MaterialTheme.typography.labelMedium)
+                }
+                Surface(
+                    onClick = onRename,
+                    shape = RoundedCornerShape(10.dp),
+                    color = CinemaObsidian,
+                    border = BorderStroke(1.dp, CinemaHairline),
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Rename",
+                            tint = CinemaCyan,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onDelete,
+                    shape = RoundedCornerShape(10.dp),
+                    color = CinemaObsidian,
+                    border = BorderStroke(1.dp, CinemaErrorRed.copy(alpha = 0.45f)),
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Delete",
+                            tint = CinemaErrorRed,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

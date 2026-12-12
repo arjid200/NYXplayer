@@ -1,5 +1,6 @@
 package com.nyxplayer.app.ui
 
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
@@ -89,6 +91,8 @@ fun MediaDetailsSheet(
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
     onPauseDownload: (String) -> Unit,
     onDeleteCached: (ForwardedMediaItem) -> Unit,
+    onRenameLocalFile: (Uri, String) -> Unit,
+    onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
     onPlayMedia: (ForwardedMediaItem) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -115,6 +119,8 @@ fun MediaDetailsSheet(
                         onStartOrResume = { onStartOrResumeDownload(entry.item) },
                         onPause = { onPauseDownload(entry.item.itemKey) },
                         onDeleteCached = { onDeleteCached(entry.item) },
+                        onRenameLocalFile = { uri, name -> onRenameLocalFile(uri, name) },
+                        onDeleteLocalFile = { uri, name -> onDeleteLocalFile(uri, name, entry.item) },
                         onPlay = {
                             onDismiss()
                             onPlayMedia(entry.item)
@@ -245,6 +251,8 @@ private fun MovieDetailsContent(
     onStartOrResume: () -> Unit,
     onPause: () -> Unit,
     onDeleteCached: () -> Unit,
+    onRenameLocalFile: (Uri, String) -> Unit,
+    onDeleteLocalFile: (Uri, String) -> Unit,
     onPlay: () -> Unit
 ) {
     val item = movie.item
@@ -339,6 +347,15 @@ private fun MovieDetailsContent(
             }
 
             is DownloadStatus.Completed -> {
+                val savedUri = remember(status.savedLocation) {
+                    if (status.savedLocation.startsWith("content://") ||
+                        status.savedLocation.startsWith("file://")
+                    ) {
+                        Uri.parse(status.savedLocation)
+                    } else {
+                        null
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -371,15 +388,37 @@ private fun MovieDetailsContent(
                         }
                     }
 
+                    if (savedUri != null) {
+                        OutlinedButton(
+                            onClick = { onRenameLocalFile(savedUri, item.fileName) },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, CinemaHairline),
+                            modifier = Modifier.height(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Rename File",
+                                tint = CinemaCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
                     OutlinedButton(
-                        onClick = onDeleteCached,
+                        onClick = {
+                            if (savedUri != null) {
+                                onDeleteLocalFile(savedUri, item.fileName)
+                            } else {
+                                onDeleteCached()
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, CinemaErrorRed.copy(alpha = 0.45f)),
                         modifier = Modifier.height(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Delete Cached File",
+                            contentDescription = "Delete File",
                             tint = CinemaErrorRed,
                             modifier = Modifier.size(18.dp)
                         )

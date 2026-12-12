@@ -2,10 +2,13 @@ package com.nyxplayer.app.download
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
+import com.nyxplayer.app.storage.LocalLibraryManager
+import com.nyxplayer.app.storage.LocalMediaFile
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.tdlib.TdException
 import com.nyxplayer.app.tdlib.TdlibManager
@@ -71,17 +74,24 @@ data class DownloadMeta(
 class ChunkDownloadManager private constructor(
     private val appContext: Context?,
     private val tdlibManager: TdlibManager?,
+    private val localLibraryManager: LocalLibraryManager?,
     private val workDirOverride: File?
 ) {
-    constructor(context: Context, tdlibManager: TdlibManager) : this(
+    constructor(
+        context: Context,
+        tdlibManager: TdlibManager,
+        localLibraryManager: LocalLibraryManager? = null
+    ) : this(
         appContext = context.applicationContext,
         tdlibManager = tdlibManager,
+        localLibraryManager = localLibraryManager,
         workDirOverride = null
     )
 
     internal constructor(workDir: File) : this(
         appContext = null,
         tdlibManager = null,
+        localLibraryManager = null,
         workDirOverride = workDir
     )
 
@@ -97,12 +107,12 @@ class ChunkDownloadManager private constructor(
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val globalFloodWaitUntilMs = AtomicLong(0L)
 
-    fun startOrResume(item: ForwardedMediaItem) {
+    fun startOrResume(item: ForwardedMediaItem, targetFileNameOverride: String? = null) {
         val key = item.itemKey
         if (activeJobs[key]?.isActive == true) return
 
         val existing = _downloads.value[key]
-        if (existing?.status is DownloadStatus.Completed) return
+        if (targetFileNameOverride == null && existing?.status is DownloadStatus.Completed) return
 
         val context = requireNotNull(appContext)
         val availableBytes = StatFs(context.filesDir.absolutePath).availableBytes
@@ -120,7 +130,7 @@ class ChunkDownloadManager private constructor(
         }
 
         val job = scope.launch {
-            runDownload(item)
+            runDownload(item, targetFileNameOverride)
         }
         activeJobs[key] = job
         job.invokeOnCompletion {
@@ -212,7 +222,55 @@ class ChunkDownloadManager private constructor(
         }
     }
 
-    private suspend fun runDownload(initialItem: ForwardedMediaItem) {
+    fun syncWithLocalLibrary(items: List<ForwardedMediaItem>, localFiles: List<LocalMediaFile>) {
+        val localUriStrings = localFiles.map { it.mediaStoreUri.toString() }.toSet()
+        _downloads.update { current ->
+            val updated = current.toMutableMap()
+            // Reset Completed entries whose backing local file was deleted
+            val iterator = updated.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                val st = entry.value.status
+                if (st is DownloadStatus.Completed &&
+                    (st.savedLocation.startsWith("content://") || st.savedLocation.startsWith("file://")) &&
+                    !localUriStrings.contains(st.savedLocation)
+                ) {
+                    iterator.remove()
+                }
+            }
+            // Match items against persisted Downloads/NyxPlayer files
+            for (item in items) {
+                val key = item.itemKey
+                val currentStatus = updated[key]?.status
+                if (currentStatus is DownloadStatus.Downloading ||
+                    currentStatus is DownloadStatus.FloodWait
+                ) {
+                    continue
+                }
+                val match = LocalLibraryManager.findMatchingLocalFile(
+                    itemName = item.fileName,
+                    itemSize = item.fileSize,
+                    localFiles = localFiles
+                )
+                if (match != null) {
+                    updated[key] = DownloadTaskState(
+                        itemKey = key,
+                        item = item,
+                        status = DownloadStatus.Completed(match.mediaStoreUri.toString()),
+                        downloadedBytes = item.fileSize,
+                        totalBytes = item.fileSize,
+                        speedBytesPerSec = 0L
+                    )
+                }
+            }
+            updated
+        }
+    }
+
+    private suspend fun runDownload(
+        initialItem: ForwardedMediaItem,
+        targetFileNameOverride: String?
+    ) {
         val manager = requireNotNull(tdlibManager)
         val key = initialItem.itemKey
         val metaFile = metaFileFor(key)
@@ -365,9 +423,11 @@ class ChunkDownloadManager private constructor(
                 error("TDLib local file missing at completion")
             }
 
-            val publishedLocation = publishToDownloads(sourceFile, initialItem)
+            val outputName = targetFileNameOverride ?: initialItem.fileName
+            val publishedLocation = publishToDownloads(sourceFile, initialItem, outputName)
             metaFile.delete()
             manager.sendRequest(TdApi.DeleteFile(finalFile.id))
+            localLibraryManager?.scanLibrary()
 
             updateTask(key, initialItem) {
                 it.copy(
@@ -428,11 +488,15 @@ class ChunkDownloadManager private constructor(
         }
     }
 
-    private fun publishToDownloads(sourceFile: File, item: ForwardedMediaItem): String {
+    private fun publishToDownloads(
+        sourceFile: File,
+        item: ForwardedMediaItem,
+        outputFileName: String
+    ): String {
         val resolver = requireNotNull(appContext).contentResolver
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, item.fileName)
+                put(MediaStore.Downloads.DISPLAY_NAME, outputFileName)
                 put(MediaStore.Downloads.MIME_TYPE, item.mimeType)
                 put(
                     MediaStore.Downloads.RELATIVE_PATH,
@@ -441,7 +505,7 @@ class ChunkDownloadManager private constructor(
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Failed to create MediaStore entry for ${item.fileName}")
+                ?: throw IllegalStateException("Failed to create MediaStore entry for $outputFileName")
 
             resolver.openOutputStream(uri)?.use { out ->
                 FileInputStream(sourceFile).use { input ->
@@ -453,20 +517,20 @@ class ChunkDownloadManager private constructor(
                 put(MediaStore.Downloads.IS_PENDING, 0)
             }
             resolver.update(uri, publishValues, null, null)
-            return "Downloads/NyxPlayer/${item.fileName}"
+            return uri.toString()
         } else {
             @Suppress("DEPRECATION")
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 "NyxPlayer"
             ).apply { mkdirs() }
-            val dest = File(dir, item.fileName)
+            val dest = File(dir, outputFileName)
             FileInputStream(sourceFile).use { input ->
                 FileOutputStream(dest).use { out ->
                     input.copyTo(out, bufferSize = 256 * 1024)
                 }
             }
-            return dest.absolutePath
+            return Uri.fromFile(dest).toString()
         }
     }
 

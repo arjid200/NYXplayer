@@ -154,6 +154,7 @@ fun PlayerScreen(
     item: ForwardedMediaItem,
     downloadTaskState: DownloadTaskState?,
     tdlibManager: TdlibManager,
+    directPlayUri: Uri? = null,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -168,11 +169,20 @@ fun PlayerScreen(
     var streamSpeedBytesPerSec by remember { mutableLongStateOf(0L) }
     var streamBufferedBytes by remember { mutableLongStateOf(0L) }
 
-    val localCompletedUri = remember(item.fileName, downloadTaskState?.status) {
-        if (downloadTaskState?.status is DownloadStatus.Completed) {
-            findCompletedMediaUri(context, item.fileName)
+    val localCompletedUri = remember(directPlayUri, item.fileName, downloadTaskState?.status) {
+        if (directPlayUri != null) {
+            directPlayUri
         } else {
-            null
+            val st = downloadTaskState?.status
+            if (st is DownloadStatus.Completed) {
+                if (st.savedLocation.startsWith("content://") || st.savedLocation.startsWith("file://")) {
+                    Uri.parse(st.savedLocation)
+                } else {
+                    findCompletedMediaUri(context, item.fileName)
+                }
+            } else {
+                null
+            }
         }
     }
 
