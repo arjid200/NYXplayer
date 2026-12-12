@@ -133,6 +133,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -314,11 +315,18 @@ fun PlayerScreen(
         }
     }
 
-    val baseMediaUri = remember(item.itemKey, localCompletedUri) {
-        localCompletedUri ?: Uri.parse(
-            "nyx://tdlib/${item.chatId}/${item.messageId}/${item.fileId}/${Uri.encode(item.fileName)}"
-        )
+    var resolvedStreamUri by remember(item.itemKey, localCompletedUri) {
+        mutableStateOf(localCompletedUri)
     }
+    var isPreparingStream by remember(item.itemKey, localCompletedUri) {
+        mutableStateOf(localCompletedUri == null)
+    }
+    var hasRetriedColdRef by remember(item.itemKey, localCompletedUri) {
+        mutableStateOf(false)
+    }
+    val baseMediaUri = resolvedStreamUri ?: localCompletedUri ?: Uri.parse(
+        "tdlib://stream/${item.fileId}?size=${item.fileSize}"
+    )
 
     val exoPlayer = remember(item.itemKey, localCompletedUri) {
         val dataSourceFactory = TdlibStreamingDataSource.Factory(
@@ -333,11 +341,25 @@ fun PlayerScreen(
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
-            .apply {
-                setMediaItem(MediaItem.Builder().setUri(baseMediaUri).build())
-                playWhenReady = true
-                prepare()
-            }
+    }
+
+    LaunchedEffect(exoPlayer, item.itemKey, localCompletedUri) {
+        if (localCompletedUri != null) {
+            isPreparingStream = false
+            resolvedStreamUri = localCompletedUri
+            exoPlayer.setMediaItem(MediaItem.Builder().setUri(localCompletedUri).build())
+            exoPlayer.playWhenReady = true
+            exoPlayer.prepare()
+        } else {
+            isPreparingStream = true
+            val fid = tdlibManager.resolveActiveFileId(item).takeIf { it > 0 } ?: item.fileId
+            val streamUri = Uri.parse("tdlib://stream/$fid?size=${item.fileSize}")
+            resolvedStreamUri = streamUri
+            isPreparingStream = false
+            exoPlayer.setMediaItem(MediaItem.Builder().setUri(streamUri).build())
+            exoPlayer.playWhenReady = true
+            exoPlayer.prepare()
+        }
     }
 
     fun hotSwapExternalSubtitle(subtitle: ActiveExternalSubtitle?, offsetMs: Long) {
@@ -416,6 +438,27 @@ fun PlayerScreen(
 
             override fun onTracksChanged(tracks: Tracks) {
                 currentTracks = tracks
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (!hasRetriedColdRef && localCompletedUri == null) {
+                    hasRetriedColdRef = true
+                    val resumeAtMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    coroutineScope.launch {
+                        isPreparingStream = true
+                        val freshFid = tdlibManager.resolveActiveFileId(item, forceRefresh = true)
+                            .takeIf { it > 0 } ?: item.fileId
+                        val retryUri = Uri.parse("tdlib://stream/$freshFid?size=${item.fileSize}")
+                        resolvedStreamUri = retryUri
+                        isPreparingStream = false
+                        exoPlayer.setMediaItem(
+                            MediaItem.Builder().setUri(retryUri).build(),
+                            resumeAtMs
+                        )
+                        exoPlayer.playWhenReady = true
+                        exoPlayer.prepare()
+                    }
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -798,6 +841,32 @@ fun PlayerScreen(
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        if (isPreparingStream) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(AppleTvColors.Background.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = AppleTvColors.TextPrimary,
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Text(
+                        text = "Preparing stream...",
+                        color = AppleTvColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
 
         // Subtle Apple TV Top & Bottom Scrim Gradients
         AnimatedVisibility(

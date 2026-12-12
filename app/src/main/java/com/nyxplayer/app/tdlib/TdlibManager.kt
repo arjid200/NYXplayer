@@ -273,8 +273,8 @@ class TdlibManager(context: Context) {
         }
     }
 
-    suspend fun resolveActiveFileId(item: ForwardedMediaItem): Int {
-        if (item.remoteFileId.isNotBlank()) {
+    suspend fun resolveActiveFileId(item: ForwardedMediaItem, forceRefresh: Boolean = false): Int {
+        if (!forceRefresh && item.remoteFileId.isNotBlank()) {
             val remoteResult = sendRequest(TdApi.GetRemoteFile(item.remoteFileId, null)).getOrNull()
             if (remoteResult != null && remoteResult.id > 0) {
                 val freshRemoteId = remoteResult.remote?.id?.takeIf { it.isNotBlank() } ?: item.remoteFileId

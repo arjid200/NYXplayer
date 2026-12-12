@@ -70,6 +70,7 @@ class TdlibStreamingDataSource(
     private var openedUri: Uri? = null
     private var currentOffset: Long = 0L
     private var bytesRemaining: Long = 0L
+    private var effectiveFileSize: Long = item.fileSize
     private var randomAccessFile: RandomAccessFile? = null
     private var openedFilePath: String? = null
     private var updatesJob: Job? = null
@@ -82,11 +83,17 @@ class TdlibStreamingDataSource(
         closed = false
         headerVerified = false
         openedUri = dataSpec.uri
+        val uriFileId = dataSpec.uri.lastPathSegment?.toIntOrNull()
+        if (uriFileId != null && uriFileId > 0) {
+            currentFileId = uriFileId
+        }
+        val uriSize = dataSpec.uri.getQueryParameter("size")?.toLongOrNull()
+        effectiveFileSize = if (uriSize != null && uriSize > 0L) uriSize else item.fileSize
         currentOffset = dataSpec.position
         bytesRemaining = computeBytesRemaining(
             position = dataSpec.position,
             requestedLength = dataSpec.length,
-            fileSize = item.fileSize
+            fileSize = effectiveFileSize
         )
 
         transferInitializing(dataSpec)
@@ -102,7 +109,7 @@ class TdlibStreamingDataSource(
                 val local = file.local ?: return@collect
                 latestLocalFile = local
 
-                val downloadedEnd = computeDownloadedEnd(local, item.fileSize)
+                val downloadedEnd = computeDownloadedEnd(local, effectiveFileSize)
                 onBufferedBytesUpdate(downloadedEnd)
 
                 val now = System.currentTimeMillis()
@@ -126,15 +133,48 @@ class TdlibStreamingDataSource(
         }
 
         val initialFile = runBlocking(Dispatchers.IO) {
-            val resolvedFid = tdlibManager.resolveActiveFileId(item)
-            if (resolvedFid > 0) {
-                currentFileId = resolvedFid
+            if (currentFileId <= 0) {
+                val resolvedFid = tdlibManager.resolveActiveFileId(item)
+                if (resolvedFid > 0) {
+                    currentFileId = resolvedFid
+                }
             }
-            triggerDownloadWithRefresh(dataSpec.position)
+            triggerDownloadWithRefresh(dataSpec.position, STREAM_WINDOW_BYTES)
         }
         latestLocalFile = initialFile.local
         initialFile.local?.let { local ->
-            onBufferedBytesUpdate(computeDownloadedEnd(local, item.fileSize))
+            onBufferedBytesUpdate(computeDownloadedEnd(local, effectiveFileSize))
+        }
+
+        // Wait up to 12 seconds until local file exists and header/seek bytes are written
+        val minRequiredBytes = if (bytesRemaining > 0L) {
+            min(MediaSecurityValidator.HEADER_INSPECT_BYTES.toLong(), bytesRemaining)
+        } else {
+            MediaSecurityValidator.HEADER_INSPECT_BYTES.toLong()
+        }
+        val openDeadlineMs = System.currentTimeMillis() + OPEN_READY_TIMEOUT_MS
+        while (!closed) {
+            val local = latestLocalFile
+            if (local != null && local.path.isNotBlank()) {
+                val physicalFile = File(local.path)
+                if (physicalFile.exists()) {
+                    val available = availableBytesAt(local, dataSpec.position, effectiveFileSize)
+                    if (available >= minRequiredBytes || local.isDownloadingCompleted) {
+                        break
+                    }
+                }
+            }
+            if (System.currentTimeMillis() >= openDeadlineMs) {
+                if (latestLocalFile?.path.isNullOrBlank()) {
+                    close()
+                    throw IOException("Timed out waiting for TDLib stream to initialize")
+                }
+                break
+            }
+            lock.withLock {
+                if (closed) throw InterruptedIOException("TdlibStreamingDataSource closed")
+                dataAvailableCondition.await(OPEN_POLL_MS, TimeUnit.MILLISECONDS)
+            }
         }
 
         opened = true
@@ -142,9 +182,9 @@ class TdlibStreamingDataSource(
         return bytesRemaining
     }
 
-    private suspend fun triggerDownloadWithRefresh(offset: Long): TdApi.File {
+    private suspend fun triggerDownloadWithRefresh(offset: Long, limit: Long): TdApi.File {
         val firstAttempt = tdlibManager.sendRequest(
-            TdApi.DownloadFile(currentFileId, STREAM_PRIORITY, offset, 0L, false)
+            TdApi.DownloadFile(currentFileId, STREAM_PRIORITY, offset, limit, false)
         )
         if (firstAttempt.isSuccess) {
             return firstAttempt.getOrThrow()
@@ -156,12 +196,11 @@ class TdlibStreamingDataSource(
             (error.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true) ||
                 error.message.contains("File not found", ignoreCase = true))
         ) {
-            val refreshedId = tdlibManager.refreshFileReference(item.chatId, item.messageId)
-                ?: tdlibManager.resolveActiveFileId(item)
+            val refreshedId = tdlibManager.resolveActiveFileId(item, forceRefresh = true)
             if (refreshedId > 0) {
                 currentFileId = refreshedId
                 val retry = tdlibManager.sendRequest(
-                    TdApi.DownloadFile(currentFileId, STREAM_PRIORITY, offset, 0L, false)
+                    TdApi.DownloadFile(currentFileId, STREAM_PRIORITY, offset, limit, false)
                 )
                 return retry.getOrElse { throw IOException(it.message, it) }
             }
@@ -174,10 +213,13 @@ class TdlibStreamingDataSource(
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
 
+        var lastRequestedOffset = -1L
+        var waitStartMs = System.currentTimeMillis()
+
         while (!closed) {
             val local = latestLocalFile
             if (local != null && local.path.isNotBlank()) {
-                val available = availableBytesAt(local, currentOffset, item.fileSize)
+                val available = availableBytesAt(local, currentOffset, effectiveFileSize)
                 if (available > 0L) {
                     val hasPrefixReady = local.isDownloadingCompleted ||
                         (local.downloadOffset == 0L &&
@@ -208,6 +250,26 @@ class TdlibStreamingDataSource(
                         }
                     }
                 }
+            }
+
+            if (lastRequestedOffset != currentOffset) {
+                lastRequestedOffset = currentOffset
+                waitStartMs = System.currentTimeMillis()
+                runCatching {
+                    runBlocking(Dispatchers.IO) {
+                        tdlibManager.sendRequest(
+                            TdApi.DownloadFile(
+                                currentFileId,
+                                STREAM_PRIORITY,
+                                currentOffset,
+                                STREAM_WINDOW_BYTES,
+                                false
+                            )
+                        )
+                    }
+                }
+            } else if (System.currentTimeMillis() - waitStartMs >= READ_TIMEOUT_MS) {
+                throw IOException("Timed out waiting for TDLib bytes at offset $currentOffset")
             }
 
             lock.withLock {
@@ -260,6 +322,10 @@ class TdlibStreamingDataSource(
 
     companion object {
         private const val STREAM_PRIORITY = 32
+        private const val STREAM_WINDOW_BYTES = 1_048_576L
+        private const val OPEN_POLL_MS = 50L
+        private const val OPEN_READY_TIMEOUT_MS = 12_000L
+        private const val READ_TIMEOUT_MS = 12_000L
         private const val WAIT_SLICE_MS = 200L
 
         internal fun computeBytesRemaining(
