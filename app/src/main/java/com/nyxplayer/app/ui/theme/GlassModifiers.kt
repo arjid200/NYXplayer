@@ -8,7 +8,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -21,18 +20,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Reusable Apple TV iOS Liquid Glass surface modifier with refractive inner luminance
- * and top-lit specular rim highlight.
+ * Multi-layer Apple iOS Liquid Glass surface modifier:
+ * 1. Translucent dark refractive tint (48% opacity on API 31+)
+ * 2. Diagonal luminance sheen
+ * 3. Crisp 1.dp top-and-bottom specular glass edge
  */
 fun Modifier.liquidGlass(
     shape: Shape = CircleShape,
-    tintAlpha: Float = 0.68f,
+    tintAlpha: Float = 0.48f,
     elevation: Dp = 12.dp,
     backgroundColor: Color? = null,
-    borderWidth: Dp = 0.85.dp
+    borderWidth: Dp = 1.dp
 ): Modifier {
-    val resolvedTint = backgroundColor ?: Color(0xFF1E1E22).copy(
-        alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) tintAlpha else 0.84f
+    val resolvedTint = backgroundColor ?: Color(0xFF161618).copy(
+        alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) tintAlpha else 0.82f
     )
     return this
         .shadow(elevation = elevation, shape = shape, clip = false)
@@ -40,23 +41,25 @@ fun Modifier.liquidGlass(
         .drawWithCache {
             val outline = shape.createOutline(size, layoutDirection, this)
             val strokeWidthPx = borderWidth.toPx()
-            val innerLuminanceBrush = Brush.verticalGradient(
+            val diagonalSheenBrush = Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.10f),
+                    Color.White.copy(alpha = 0.16f),
                     Color.Transparent,
-                    Color.White.copy(alpha = 0.03f)
-                )
+                    Color.White.copy(alpha = 0.06f)
+                ),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height)
             )
             val specularBorderBrush = Brush.verticalGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.36f),
+                    Color.White.copy(alpha = 0.45f),
                     Color.White.copy(alpha = 0.08f),
-                    Color.White.copy(alpha = 0.18f)
+                    Color.White.copy(alpha = 0.22f)
                 )
             )
             onDrawBehind {
                 drawOutline(outline = outline, color = resolvedTint)
-                drawOutline(outline = outline, brush = innerLuminanceBrush)
+                drawOutline(outline = outline, brush = diagonalSheenBrush)
                 drawOutline(
                     outline = outline,
                     brush = specularBorderBrush,
@@ -67,12 +70,12 @@ fun Modifier.liquidGlass(
 }
 
 /**
- * Applies real-time Android 12+ RenderEffect backdrop blur on dedicated background/scrim layers
- * without blurring foreground text or icons.
+ * Applies real-time Android 12+ RenderEffect backdrop blur ONLY on dedicated
+ * floating navigation bar and floating top popover backdrop layers.
  */
 fun Modifier.liquidBackdropBlur(
     enabled: Boolean = true,
-    radiusPx: Float = 28f
+    radiusPx: Float = 36f
 ): Modifier = if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
     this.graphicsLayer {
         renderEffect = RenderEffect.createBlurEffect(

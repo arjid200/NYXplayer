@@ -6,8 +6,6 @@ import android.provider.Settings
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
@@ -15,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Shadow
+import com.nyxplayer.app.ui.theme.liquidBackdropBlur
 import com.nyxplayer.app.ui.theme.liquidGlass
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -367,7 +366,7 @@ fun WatchNowScreen(
                     }
                 }
 
-                // Shelf 3: Recently Added TV Series
+                // Shelf 3: Recently Added TV Series (2:3 Portrait Posters)
                 if (groupedLibrary.seriesFolders.isNotEmpty()) {
                     item(key = "shelf_tv_series", contentType = "shelf") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -381,17 +380,15 @@ fun WatchNowScreen(
                                     key = { "series_${it.seriesTitle}" },
                                     contentType = { "series_card" }
                                 ) { folder ->
-                                    AppleTvLandscapeCard(
+                                    AppleTvPortraitPosterCard(
                                         title = folder.seriesTitle,
-                                        subtitle = "${folder.seasons.size} Seasons • ${folder.totalEpisodes} Episodes",
+                                        subtitle = "${folder.seasons.size}S • ${folder.totalEpisodes} Eps",
                                         badgeText = "SERIES",
                                         artworkPath = folder.posterPath,
                                         onClick = { onOpenDetail(folder, null) },
-                                        modifier = Modifier
-                                            .width(220.dp)
-                                            .animateItem(
-                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                            )
+                                        modifier = Modifier.animateItem(
+                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                        )
                                     )
                                 }
                             }
@@ -399,7 +396,7 @@ fun WatchNowScreen(
                     }
                 }
 
-                // Shelf 4: Recently Added Movies
+                // Shelf 4: Recently Added Movies (2:3 Portrait Posters)
                 if (groupedLibrary.movies.isNotEmpty()) {
                     item(key = "shelf_movies", contentType = "shelf") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -424,7 +421,7 @@ fun WatchNowScreen(
                                     val progress = catalogDownloads[movie.item.itemKey]
                                         ?.takeIf { it.status is DownloadStatus.Downloading || it.status is DownloadStatus.Paused }
                                         ?.progress
-                                    AppleTvLandscapeCard(
+                                    AppleTvPortraitPosterCard(
                                         title = movie.cleanTitle,
                                         subtitle = subtitle,
                                         badgeText = badge,
@@ -432,11 +429,9 @@ fun WatchNowScreen(
                                         progressFraction = progress,
                                         isSaved = catalogDownloads[movie.item.itemKey]?.status is DownloadStatus.Completed,
                                         onClick = { onOpenDetail(movie, null) },
-                                        modifier = Modifier
-                                            .width(220.dp)
-                                            .animateItem(
-                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                            )
+                                        modifier = Modifier.animateItem(
+                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                        )
                                     )
                                 }
                             }
@@ -535,11 +530,14 @@ private fun AppleTvWatchNowHeader(
                     shadowElevation = 0.dp,
                     tonalElevation = 0.dp
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .width(228.dp)
-                            .liquidGlass(RoundedCornerShape(18.dp))
-                    ) {
+                    Box(modifier = Modifier.width(228.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .liquidBackdropBlur(radiusPx = 36f)
+                                .liquidGlass(RoundedCornerShape(18.dp))
+                        )
+                        Column(modifier = Modifier.fillMaxWidth()) {
                         // Row 1: User Avatar + Bot/User Name + Green Active Dot
                         Row(
                             modifier = Modifier
@@ -647,6 +645,7 @@ private fun AppleTvWatchNowHeader(
                             )
                         }
                     }
+                    }
                 }
             }
         }
@@ -662,7 +661,6 @@ private fun AppleTvHeroPager(
     onOpenDetails: (MediaLibraryEntry) -> Unit
 ) {
     val pagerState = rememberPagerState(pageCount = { entries.size })
-    var isHeroMuted by remember { mutableStateOf(true) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -672,7 +670,7 @@ private fun AppleTvHeroPager(
             state = pagerState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(500.dp)
+                .height(540.dp)
         ) { page ->
             val entry = entries[page]
             val title = when (entry) {
@@ -749,9 +747,9 @@ private fun AppleTvHeroPager(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.Black.copy(alpha = 0.28f),
+                                    Color.Black.copy(alpha = 0.22f),
                                     Color.Transparent,
-                                    Color.Black.copy(alpha = 0.72f),
+                                    Color.Black.copy(alpha = 0.75f),
                                     AppleTvColors.Background
                                 )
                             )
@@ -766,29 +764,6 @@ private fun AppleTvHeroPager(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Left-aligned circular 36.dp Mute/Unmute Speaker glass pill
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .size(36.dp)
-                                .liquidGlass(CircleShape)
-                                .clickable { isHeroMuted = !isHeroMuted },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isHeroMuted) {
-                                    Icons.AutoMirrored.Rounded.VolumeOff
-                                } else {
-                                    Icons.AutoMirrored.Rounded.VolumeUp
-                                },
-                                contentDescription = if (isHeroMuted) "Unmute Preview" else "Mute Preview",
-                                tint = AppleTvColors.TextPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
                     // Centered "New" translucent glass pill badge
                     Box(
                         modifier = Modifier
@@ -964,16 +939,16 @@ private fun Top10PosterCard(
 
     Column(
         modifier = modifier
-            .width(135.dp)
+            .width(136.dp)
             .clickable(onClick = onClick)
             .bounceClick(targetScale = 0.96f),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
             modifier = Modifier
-                .width(135.dp)
-                .height(200.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .width(136.dp)
+                .height(204.dp)
+                .clip(RoundedCornerShape(14.dp))
                 .background(AppleTvColors.CardSurface)
         ) {
             ArtworkBackdrop(
@@ -1021,6 +996,124 @@ private fun Top10PosterCard(
                     .align(Alignment.BottomStart)
                     .padding(10.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun AppleTvPortraitPosterCard(
+    title: String,
+    subtitle: String,
+    badgeText: String?,
+    artworkPath: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    progressFraction: Float? = null,
+    isSaved: Boolean = false
+) {
+    val palette = remember(title) { posterPaletteForTitle(title) }
+    Column(
+        modifier = modifier
+            .width(136.dp)
+            .clickable(onClick = onClick)
+            .bounceClick(targetScale = 0.96f),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(136.dp)
+                .height(204.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(AppleTvColors.CardSurface)
+        ) {
+            ArtworkBackdrop(
+                artworkPath = artworkPath,
+                fallbackColors = palette,
+                contentDescription = title,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.20f),
+                                Color.Black.copy(alpha = 0.82f)
+                            )
+                        )
+                    )
+            )
+            if (badgeText != null) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.62f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppleTvColors.TextPrimary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            if (isSaved) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(AppleTvColors.Emerald),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Saved",
+                        tint = AppleTvColors.Background,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleTvColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = AppleTvColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (progressFraction != null) {
+                LinearProgressIndicator(
+                    progress = { progressFraction.coerceIn(0f, 1f) },
+                    color = AppleTvColors.TextPrimary,
+                    trackColor = Color.White.copy(alpha = 0.25f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                )
+            }
         }
     }
 }
