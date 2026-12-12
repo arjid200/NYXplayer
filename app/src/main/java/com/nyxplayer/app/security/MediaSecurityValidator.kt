@@ -3,15 +3,18 @@ package com.nyxplayer.app.security
 import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
+import kotlin.math.min
 
 sealed interface HeaderCheckResult {
     data object Valid : HeaderCheckResult
+    data object PendingPrefixBytes : HeaderCheckResult
     data class Blocked(val reason: String) : HeaderCheckResult
 }
 
 object MediaSecurityValidator {
 
     const val HEADER_INSPECT_BYTES = 64 * 1024
+    private const val CONTAINER_SCAN_LIMIT = 4096
 
     val ALLOWED_VIDEO_EXTENSIONS = setOf(
         "mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "flv"
@@ -40,6 +43,8 @@ object MediaSecurityValidator {
         "text/html",
         "image/svg+xml"
     )
+
+    private val ISO_BMFF_BOXES = listOf("ftyp", "moov", "mdat", "wide", "free")
 
     fun sanitizeFileName(rawName: String): String {
         val noControl = buildString(rawName.length) {
@@ -85,11 +90,11 @@ object MediaSecurityValidator {
 
     fun verifyFileHeader(file: File): HeaderCheckResult {
         if (!file.exists() || !file.isFile) {
-            return HeaderCheckResult.Blocked("File missing for security inspection")
+            return HeaderCheckResult.PendingPrefixBytes
         }
         val length = file.length().coerceAtMost(HEADER_INSPECT_BYTES.toLong()).toInt()
         if (length < 4) {
-            return HeaderCheckResult.Blocked("File header too small")
+            return HeaderCheckResult.PendingPrefixBytes
         }
         val buffer = ByteArray(length)
         return runCatching {
@@ -109,86 +114,153 @@ object MediaSecurityValidator {
 
     fun verifyMagicBytes(headerBytes: ByteArray): HeaderCheckResult {
         if (headerBytes.size < 4) {
-            return HeaderCheckResult.Blocked("File header too small")
+            return HeaderCheckResult.PendingPrefixBytes
         }
 
-        // 1. Explicitly block executable, archive, APK, DEX, ELF, and script signatures
-        if (headerBytes[0] == 0x4D.toByte() && headerBytes[1] == 0x5A.toByte()) {
-            return HeaderCheckResult.Blocked("Executable MZ/EXE signature detected")
-        }
-        if (headerBytes[0] == 0x50.toByte() && headerBytes[1] == 0x4B.toByte()) {
-            return HeaderCheckResult.Blocked("Archive/APK PK signature detected")
-        }
-        if (headerBytes[0] == 0x64.toByte() &&
-            headerBytes[1] == 0x65.toByte() &&
-            headerBytes[2] == 0x78.toByte() &&
-            headerBytes[3] == 0x0A.toByte()
-        ) {
-            return HeaderCheckResult.Blocked("Android DEX signature detected")
-        }
-        if (headerBytes[0] == 0x7F.toByte() &&
-            headerBytes[1] == 0x45.toByte() &&
-            headerBytes[2] == 0x4C.toByte() &&
-            headerBytes[3] == 0x46.toByte()
-        ) {
-            return HeaderCheckResult.Blocked("ELF binary signature detected")
-        }
-        if (headerBytes[0] == 0x23.toByte() && headerBytes[1] == 0x21.toByte()) {
-            return HeaderCheckResult.Blocked("Shell script signature detected")
-        }
-
-        // 2. Verify valid video container signatures
-        // MKV / WebM (EBML)
-        if (headerBytes[0] == 0x1A.toByte() &&
-            headerBytes[1] == 0x45.toByte() &&
-            headerBytes[2] == 0xDF.toByte() &&
-            headerBytes[3] == 0xA3.toByte()
-        ) {
-            return HeaderCheckResult.Valid
-        }
-
-        // MP4 / MOV / M4V ('ftyp' at offset 4)
-        if (headerBytes.size >= 8 &&
-            headerBytes[4] == 'f'.code.toByte() &&
-            headerBytes[5] == 't'.code.toByte() &&
-            headerBytes[6] == 'y'.code.toByte() &&
-            headerBytes[7] == 'p'.code.toByte()
-        ) {
-            return HeaderCheckResult.Valid
-        }
-
-        // AVI ('RIFF' at 0..3 and 'AVI ' at 8..11)
-        if (headerBytes.size >= 12 &&
-            headerBytes[0] == 'R'.code.toByte() &&
-            headerBytes[1] == 'I'.code.toByte() &&
-            headerBytes[2] == 'F'.code.toByte() &&
-            headerBytes[3] == 'F'.code.toByte() &&
-            headerBytes[8] == 'A'.code.toByte() &&
-            headerBytes[9] == 'V'.code.toByte() &&
-            headerBytes[10] == 'I'.code.toByte() &&
-            headerBytes[11] == ' '.code.toByte()
-        ) {
-            return HeaderCheckResult.Valid
-        }
-
-        // FLV ('FLV' at 0..2)
-        if (headerBytes[0] == 'F'.code.toByte() &&
-            headerBytes[1] == 'L'.code.toByte() &&
-            headerBytes[2] == 'V'.code.toByte()
-        ) {
-            return HeaderCheckResult.Valid
-        }
-
-        // MPEG-TS (0x47 sync byte at 0, and at 188 if enough bytes are present)
-        if (headerBytes[0] == 0x47.toByte()) {
-            val tsValid = if (headerBytes.size >= 189) {
-                headerBytes[188] == 0x47.toByte()
-            } else {
-                true
+        // If the prefix of a sparse/preallocated file is all 0x00, wait until real bytes are flushed.
+        val zeroCheckCount = min(headerBytes.size, 16)
+        var allZero = true
+        for (i in 0 until zeroCheckCount) {
+            if (headerBytes[i] != 0.toByte()) {
+                allZero = false
+                break
             }
-            if (tsValid) return HeaderCheckResult.Valid
+        }
+        if (allZero) {
+            // Check if the first 4 KB still contains a valid container header after leading zero padding
+            val scanLimit = min(headerBytes.size, CONTAINER_SCAN_LIMIT)
+            if (containsDangerousSignature(headerBytes, scanLimit) != null) {
+                return HeaderCheckResult.Blocked(containsDangerousSignature(headerBytes, scanLimit)!!)
+            }
+            if (containsValidContainerSignature(headerBytes, scanLimit)) {
+                return HeaderCheckResult.Valid
+            }
+            return HeaderCheckResult.PendingPrefixBytes
+        }
+
+        val scanLimit = min(headerBytes.size, CONTAINER_SCAN_LIMIT)
+
+        // 1. Blocklist-first: reject executable, archive, APK, DEX, ELF, script, and HTML/SVG payloads
+        containsDangerousSignature(headerBytes, scanLimit)?.let { reason ->
+            return HeaderCheckResult.Blocked(reason)
+        }
+
+        // 2. Relaxed container scan over the first 4 KB
+        if (containsValidContainerSignature(headerBytes, scanLimit)) {
+            return HeaderCheckResult.Valid
         }
 
         return HeaderCheckResult.Blocked("Unrecognized or unsupported media container header")
+    }
+
+    private fun containsDangerousSignature(bytes: ByteArray, limit: Int): String? {
+        if (limit >= 2 && bytes[0] == 0x4D.toByte() && bytes[1] == 0x5A.toByte()) {
+            return "Executable MZ/EXE signature detected"
+        }
+        if (limit >= 4 &&
+            bytes[0] == 0x50.toByte() &&
+            bytes[1] == 0x4B.toByte() &&
+            ((bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) ||
+                (bytes[2] == 0x05.toByte() && bytes[3] == 0x06.toByte()))
+        ) {
+            return "Archive/APK PK signature detected"
+        }
+        // Also catch generic PK header at byte 0
+        if (limit >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+            return "Archive/APK PK signature detected"
+        }
+        if (limit >= 4 &&
+            bytes[0] == 0x64.toByte() &&
+            bytes[1] == 0x65.toByte() &&
+            bytes[2] == 0x78.toByte() &&
+            bytes[3] == 0x0A.toByte()
+        ) {
+            return "Android DEX signature detected"
+        }
+        if (limit >= 4 &&
+            bytes[0] == 0x7F.toByte() &&
+            bytes[1] == 0x45.toByte() &&
+            bytes[2] == 0x4C.toByte() &&
+            bytes[3] == 0x46.toByte()
+        ) {
+            return "ELF binary signature detected"
+        }
+        if (limit >= 2 && bytes[0] == 0x23.toByte() && bytes[1] == 0x21.toByte()) {
+            return "Shell script signature detected"
+        }
+
+        val headText = String(bytes, 0, min(limit, 256), Charsets.US_ASCII)
+            .trimStart('\uFEFF', ' ', '\t', '\r', '\n', '\u0000')
+            .lowercase(Locale.US)
+        if (headText.startsWith("<html") ||
+            headText.startsWith("<!doctype html") ||
+            headText.startsWith("<svg")
+        ) {
+            return "HTML/SVG markup payload detected"
+        }
+        return null
+    }
+
+    private fun containsValidContainerSignature(bytes: ByteArray, limit: Int): Boolean {
+        // MKV / WebM (EBML 0x1A 0x45 0xDF 0xA3) anywhere in first 4 KB
+        for (i in 0..(limit - 4)) {
+            if (bytes[i] == 0x1A.toByte() &&
+                bytes[i + 1] == 0x45.toByte() &&
+                bytes[i + 2] == 0xDF.toByte() &&
+                bytes[i + 3] == 0xA3.toByte()
+            ) {
+                return true
+            }
+        }
+
+        // ISO BMFF (MP4 / MOV / M4V): ftyp / moov / mdat / wide / free anywhere in first 4 KB
+        for (i in 0..(limit - 4)) {
+            for (box in ISO_BMFF_BOXES) {
+                if (bytes[i] == box[0].code.toByte() &&
+                    bytes[i + 1] == box[1].code.toByte() &&
+                    bytes[i + 2] == box[2].code.toByte() &&
+                    bytes[i + 3] == box[3].code.toByte()
+                ) {
+                    return true
+                }
+            }
+        }
+
+        // AVI ('RIFF' ... 'AVI ')
+        for (i in 0..(limit - 12)) {
+            if (bytes[i] == 'R'.code.toByte() &&
+                bytes[i + 1] == 'I'.code.toByte() &&
+                bytes[i + 2] == 'F'.code.toByte() &&
+                bytes[i + 3] == 'F'.code.toByte() &&
+                bytes[i + 8] == 'A'.code.toByte() &&
+                bytes[i + 9] == 'V'.code.toByte() &&
+                bytes[i + 10] == 'I'.code.toByte() &&
+                bytes[i + 11] == ' '.code.toByte()
+            ) {
+                return true
+            }
+        }
+
+        // FLV ('FLV')
+        if (limit >= 3 &&
+            bytes[0] == 'F'.code.toByte() &&
+            bytes[1] == 'L'.code.toByte() &&
+            bytes[2] == 'V'.code.toByte()
+        ) {
+            return true
+        }
+
+        // MPEG-TS (0x47 sync byte at 188-byte intervals)
+        for (i in 0 until min(limit, 188)) {
+            if (bytes[i] == 0x47.toByte()) {
+                if (i + 188 < limit) {
+                    if (bytes[i + 188] == 0x47.toByte()) return true
+                } else if (i == 0) {
+                    return true
+                }
+            }
+        }
+
+        return false
     }
 }

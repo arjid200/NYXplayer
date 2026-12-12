@@ -113,4 +113,36 @@ class MediaSecurityValidatorTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun verifyMagicBytes_handlesSparseZeroPrefixAndLeadingZeroPadding() {
+        // Sparse all-zero buffer returns PendingPrefixBytes instead of falsely blocking
+        val sparseZeros = ByteArray(1024)
+        assertEquals(HeaderCheckResult.PendingPrefixBytes, MediaSecurityValidator.verifyMagicBytes(sparseZeros))
+
+        // Valid MKV with 512 bytes of leading zero padding still passes
+        val paddedMkv = ByteArray(1024).apply {
+            this[512] = 0x1A
+            this[513] = 0x45
+            this[514] = 0xDF.toByte()
+            this[515] = 0xA3.toByte()
+        }
+        assertEquals(HeaderCheckResult.Valid, MediaSecurityValidator.verifyMagicBytes(paddedMkv))
+
+        // Valid MP4 ftyp with 256 bytes of leading zero padding still passes
+        val paddedMp4 = ByteArray(1024).apply {
+            this[260] = 'f'.code.toByte()
+            this[261] = 't'.code.toByte()
+            this[262] = 'y'.code.toByte()
+            this[263] = 'p'.code.toByte()
+        }
+        assertEquals(HeaderCheckResult.Valid, MediaSecurityValidator.verifyMagicBytes(paddedMp4))
+
+        // Spoofed .mkv containing PK or MZ bytes is still strictly blocked
+        val spoofedMkvPk = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00)
+        assertTrue(MediaSecurityValidator.verifyMagicBytes(spoofedMkvPk) is HeaderCheckResult.Blocked)
+
+        val spoofedMkvMz = byteArrayOf(0x4D, 0x5A, 0x90.toByte(), 0x00, 0x03, 0x00, 0x00, 0x00)
+        assertTrue(MediaSecurityValidator.verifyMagicBytes(spoofedMkvMz) is HeaderCheckResult.Blocked)
+    }
 }

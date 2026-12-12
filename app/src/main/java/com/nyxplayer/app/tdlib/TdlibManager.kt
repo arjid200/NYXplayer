@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.compose.runtime.Immutable
 import com.nyxplayer.app.BuildConfig
+import com.nyxplayer.app.data.CatalogCacheRepository
 import com.nyxplayer.app.data.UserCredentials
 import com.nyxplayer.app.media.PosterPairingEngine
 import com.nyxplayer.app.media.PosterPhoto
@@ -93,6 +94,7 @@ class TdlibManager(context: Context) {
     private val photoLock = Any()
     private val photosByKey = LinkedHashMap<String, PosterPhoto>()
     private val requestedArtworkFileIds = Collections.synchronizedSet(HashSet<Int>())
+    private val catalogCache = CatalogCacheRepository(appContext)
 
     private val databaseDir: File
         get() = File(appContext.filesDir, "tdlib_db")
@@ -123,6 +125,24 @@ class TdlibManager(context: Context) {
     init {
         configureVerbosity()
         registerNetworkCallback()
+        scope.launch {
+            val persisted = catalogCache.loadItems()
+            if (persisted.isNotEmpty()) {
+                _mediaItems.update { current ->
+                    mergeMediaItems(persisted, current)
+                }
+            }
+        }
+    }
+
+    private fun updateAndPersistMediaItems(
+        transform: (List<ForwardedMediaItem>) -> List<ForwardedMediaItem>
+    ) {
+        _mediaItems.update(transform)
+        val snapshot = _mediaItems.value
+        scope.launch {
+            catalogCache.saveItems(snapshot)
+        }
     }
 
     private fun registerNetworkCallback() {
@@ -171,7 +191,10 @@ class TdlibManager(context: Context) {
                     activeCredentials = null
                     synchronized(photoLock) { photosByKey.clear() }
                     requestedArtworkFileIds.clear()
-                    _mediaItems.value = emptyList()
+                    if (wipeDatabase) {
+                        catalogCache.clear()
+                        _mediaItems.value = emptyList()
+                    }
                     _connectionState.value = ConnectionState.NoCredentials
                     return@withLock
                 }
@@ -187,10 +210,14 @@ class TdlibManager(context: Context) {
                 }
 
                 _connectionState.value = ConnectionState.Connecting
-                closeExistingClientLocked(deleteDb = wipeDatabase || activeCredentials != null)
+                val shouldWipe = wipeDatabase || activeCredentials != null
+                closeExistingClientLocked(deleteDb = shouldWipe)
                 synchronized(photoLock) { photosByKey.clear() }
                 requestedArtworkFileIds.clear()
-                _mediaItems.value = emptyList()
+                if (shouldWipe) {
+                    catalogCache.clear()
+                    _mediaItems.value = emptyList()
+                }
                 activeCredentials = credentials
                 createClientLocked(credentials)
             }
@@ -240,7 +267,7 @@ class TdlibManager(context: Context) {
         val allowedUserId = activeCredentials?.allowedUserId ?: 0L
         val secondaryIds = activeCredentials?.secondaryAllowedUserIds ?: emptySet()
         val refreshed = extractForwardedMedia(message, allowedUserId, secondaryIds) ?: return null
-        _mediaItems.update { current ->
+        updateAndPersistMediaItems { current ->
             mergeMediaItems(current, listOf(refreshed))
         }
         return refreshed.fileId
@@ -287,7 +314,7 @@ class TdlibManager(context: Context) {
 
             if (collected.isNotEmpty() || collectedPhotos.isNotEmpty()) {
                 val photosSnapshot = snapshotPhotos()
-                _mediaItems.update { current ->
+                updateAndPersistMediaItems { current ->
                     val merged = if (collected.isNotEmpty()) mergeMediaItems(current, collected) else current
                     PosterPairingEngine.pairPosters(merged, photosSnapshot)
                 }
@@ -377,7 +404,7 @@ class TdlibManager(context: Context) {
                         requestArtworkDownloadIfNeeded(photo.fileId)
                     } else {
                         val photosSnapshot = snapshotPhotos()
-                        _mediaItems.update { current ->
+                        updateAndPersistMediaItems { current ->
                             PosterPairingEngine.pairPosters(current, photosSnapshot)
                         }
                     }
@@ -389,7 +416,7 @@ class TdlibManager(context: Context) {
                     requestArtworkDownloadIfNeeded(mediaItem.thumbnailFileId)
                 }
                 val photosSnapshot = snapshotPhotos()
-                _mediaItems.update { current ->
+                updateAndPersistMediaItems { current ->
                     val merged = mergeMediaItems(current, listOf(mediaItem))
                     PosterPairingEngine.pairPosters(merged, photosSnapshot)
                 }
@@ -497,7 +524,7 @@ class TdlibManager(context: Context) {
         }
 
         val photosSnapshot = if (matchedPhoto) snapshotPhotos() else emptyList()
-        _mediaItems.update { current ->
+        updateAndPersistMediaItems { current ->
             var changed = false
             val withThumb = current.map { item ->
                 if (item.thumbnailFileId == fileId && item.thumbnailPath != localPath) {

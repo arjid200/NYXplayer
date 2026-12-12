@@ -173,9 +173,13 @@ class TdlibStreamingDataSource(
             if (local != null && local.path.isNotBlank()) {
                 val available = availableBytesAt(local, currentOffset, item.fileSize)
                 if (available > 0L) {
-                    if (!headerVerified && currentOffset == 0L && (available >= 64L || local.isDownloadingCompleted)) {
+                    val hasPrefixReady = local.isDownloadingCompleted ||
+                        (local.downloadOffset == 0L &&
+                            local.downloadedPrefixSize >= MediaSecurityValidator.HEADER_INSPECT_BYTES)
+                    if (!headerVerified && currentOffset == 0L && hasPrefixReady) {
                         when (val check = MediaSecurityValidator.verifyFileHeader(File(local.path))) {
                             is HeaderCheckResult.Valid -> headerVerified = true
+                            is HeaderCheckResult.PendingPrefixBytes -> Unit
                             is HeaderCheckResult.Blocked -> {
                                 CoroutineScope(Dispatchers.IO).launch {
                                     tdlibManager.sendRequest(TdApi.DeleteFile(currentFileId))

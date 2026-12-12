@@ -128,6 +128,15 @@ class ChunkDownloadManager private constructor(
         val existing = _downloads.value[key]
         if (targetFileNameOverride == null && existing?.status is DownloadStatus.Completed) return
 
+        if (existing?.status is DownloadStatus.Error) {
+            updateTask(key, item) {
+                it.copy(
+                    status = DownloadStatus.Downloading,
+                    speedBytesPerSec = 0L
+                )
+            }
+        }
+
         val context = requireNotNull(appContext)
         val availableBytes = StatFs(context.filesDir.absolutePath).availableBytes
         if (!hasEnoughStorage(availableBytes, item.fileSize)) {
@@ -570,6 +579,18 @@ class ChunkDownloadManager private constructor(
                     }
 
                     scheduleNextWindows(fid)
+                    // Always prioritize chunk 0 (256 KB) when starting fresh so prefix bytes flush immediately
+                    if (baselineBytes < MediaSecurityValidator.HEADER_INSPECT_BYTES) {
+                        manager.sendRequest(
+                            TdApi.DownloadFile(
+                                currentFileId.get(),
+                                DOWNLOAD_PRIORITY,
+                                0L,
+                                min(262_144L, initialItem.fileSize),
+                                false
+                            )
+                        )
+                    }
 
                     val watchdogJob = launch {
                         while (true) {
@@ -600,13 +621,17 @@ class ChunkDownloadManager private constructor(
                                     scheduleNextWindows(file.id)
                                 }
 
-                                if (!earlyHeaderVerified &&
-                                    downloaded >= MediaSecurityValidator.HEADER_INSPECT_BYTES &&
-                                    file.local?.path?.isNotBlank() == true
-                                ) {
-                                    val candidate = File(file.local.path)
+                                val localInfo = file.local
+                                val hasPrefixReady = localInfo != null &&
+                                    localInfo.path.isNotBlank() &&
+                                    (localInfo.isDownloadingCompleted ||
+                                        (localInfo.downloadOffset == 0L &&
+                                            localInfo.downloadedPrefixSize >= MediaSecurityValidator.HEADER_INSPECT_BYTES))
+                                if (!earlyHeaderVerified && hasPrefixReady && localInfo != null) {
+                                    val candidate = File(localInfo.path)
                                     when (val check = MediaSecurityValidator.verifyFileHeader(candidate)) {
                                         is HeaderCheckResult.Valid -> earlyHeaderVerified = true
+                                        is HeaderCheckResult.PendingPrefixBytes -> Unit
                                         is HeaderCheckResult.Blocked -> {
                                             manager.sendRequest(TdApi.CancelDownloadFile(fid, false))
                                             manager.sendRequest(TdApi.DeleteFile(fid))
@@ -667,7 +692,7 @@ class ChunkDownloadManager private constructor(
             }
 
             when (val headerCheck = MediaSecurityValidator.verifyFileHeader(sourceFile)) {
-                is HeaderCheckResult.Valid -> Unit
+                is HeaderCheckResult.Valid, is HeaderCheckResult.PendingPrefixBytes -> Unit
                 is HeaderCheckResult.Blocked -> {
                     manager.sendRequest(TdApi.DeleteFile(finalFile.id))
                     metaFile.delete()
