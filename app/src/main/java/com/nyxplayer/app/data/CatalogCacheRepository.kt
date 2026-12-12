@@ -7,6 +7,7 @@ import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import java.io.File
 import java.io.StringReader
 import java.io.StringWriter
+import java.util.Locale
 import java.util.Properties
 
 class CatalogCacheRepository(
@@ -72,7 +73,7 @@ class CatalogCacheRepository(
                     )
                 )
             }
-            items
+            deduplicateMediaItems(items)
         }.getOrDefault(emptyList())
     }
 
@@ -140,5 +141,62 @@ class CatalogCacheRepository(
 
     companion object {
         private const val CACHE_FILE_NAME = "nyx_catalog_cache.properties"
+
+        internal fun fallbackContentKey(item: ForwardedMediaItem): String {
+            return when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
+                is ParsedMediaKind.SeriesEpisode -> {
+                    "ep:${parsed.seriesTitle.lowercase(Locale.US)}_${parsed.seasonNumber}_${parsed.episodeNumber}_${item.fileSize}"
+                }
+                is ParsedMediaKind.Movie -> {
+                    "mv:${parsed.cleanTitle.lowercase(Locale.US)}_${item.fileSize}"
+                }
+            }
+        }
+
+        internal fun canonicalDedupKey(item: ForwardedMediaItem): String {
+            val uid = item.uniqueFileId.trim()
+            return if (uid.isNotBlank()) "uid:$uid" else fallbackContentKey(item)
+        }
+
+        internal fun deduplicateMediaItems(items: List<ForwardedMediaItem>): List<ForwardedMediaItem> {
+            if (items.size <= 1) return items
+            val merged = ArrayList<ForwardedMediaItem>(items.size)
+            val indexByUid = HashMap<String, Int>(items.size)
+            val indexByContent = HashMap<String, Int>(items.size)
+
+            for (item in items) {
+                val uid = item.uniqueFileId.trim().takeIf { it.isNotBlank() }
+                val contentKey = fallbackContentKey(item)
+                val existingIdx = (uid?.let { indexByUid[it] }) ?: indexByContent[contentKey]
+
+                if (existingIdx == null) {
+                    val idx = merged.size
+                    merged.add(item)
+                    if (uid != null) indexByUid[uid] = idx
+                    indexByContent[contentKey] = idx
+                } else {
+                    val prev = merged[existingIdx]
+                    val newerIsIncoming = item.receivedAtEpochSec > prev.receivedAtEpochSec ||
+                        (item.receivedAtEpochSec == prev.receivedAtEpochSec && item.messageId >= prev.messageId)
+                    val primary = if (newerIsIncoming) item else prev
+                    val secondary = if (newerIsIncoming) prev else item
+
+                    val combined = primary.copy(
+                        thumbnailFileId = primary.thumbnailFileId ?: secondary.thumbnailFileId,
+                        thumbnailPath = primary.thumbnailPath ?: secondary.thumbnailPath,
+                        posterPath = primary.posterPath ?: secondary.posterPath,
+                        extractedFramePath = primary.extractedFramePath ?: secondary.extractedFramePath,
+                        localSavedUri = primary.localSavedUri ?: secondary.localSavedUri,
+                        remoteFileId = primary.remoteFileId.ifBlank { secondary.remoteFileId },
+                        uniqueFileId = primary.uniqueFileId.ifBlank { secondary.uniqueFileId }
+                    )
+                    merged[existingIdx] = combined
+                    val combinedUid = combined.uniqueFileId.trim().takeIf { it.isNotBlank() }
+                    if (combinedUid != null) indexByUid[combinedUid] = existingIdx
+                    indexByContent[contentKey] = existingIdx
+                }
+            }
+            return merged
+        }
     }
 }

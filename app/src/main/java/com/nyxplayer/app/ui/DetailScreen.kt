@@ -3,13 +3,16 @@ package com.nyxplayer.app.ui
 import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
 import com.nyxplayer.app.ui.theme.liquidBackdropBlur
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -148,6 +151,35 @@ fun DetailScreen(
         }
     }
 
+    val thresholdPx = with(density) { 110.dp.toPx() }
+    val nestedDismissConnection = remember(scrollState, thresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && scrollState.value == 0) {
+                    if (available.y > 0f) {
+                        dismissDragOffsetY = (dismissDragOffsetY + available.y).coerceAtLeast(0f)
+                        return Offset(0f, available.y)
+                    } else if (dismissDragOffsetY > 0f) {
+                        val consumedY = available.y.coerceAtLeast(-dismissDragOffsetY)
+                        dismissDragOffsetY = (dismissDragOffsetY + consumedY).coerceAtLeast(0f)
+                        return Offset(0f, consumedY)
+                    }
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (dismissDragOffsetY > 0f) {
+                    val shouldDismiss = dismissDragOffsetY >= thresholdPx || available.y > 1_200f
+                    dismissDragOffsetY = 0f
+                    if (shouldDismiss) onBack()
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -159,41 +191,7 @@ fun DetailScreen(
                 scaleX = scale
                 scaleY = scale
             }
-            .pointerInput(scrollState) {
-                val thresholdPx = with(density) { 110.dp.toPx() }
-                val touchSlop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var dragging = false
-                    var accumY = 0f
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            val delta = change.positionChange()
-                            if (!dragging) {
-                                accumY += delta.y
-                                if (scrollState.value == 0 && accumY > touchSlop && kotlin.math.abs(delta.y) >= kotlin.math.abs(delta.x)) {
-                                    dragging = true
-                                } else if (scrollState.value > 0 || accumY < -touchSlop) {
-                                    break
-                                }
-                            } else if (delta.y != 0f) {
-                                change.consume()
-                                dismissDragOffsetY = (dismissDragOffsetY + delta.y).coerceAtLeast(0f)
-                            }
-                        }
-                    } finally {
-                        if (dismissDragOffsetY >= thresholdPx) {
-                            dismissDragOffsetY = 0f
-                            onBack()
-                        } else {
-                            dismissDragOffsetY = 0f
-                        }
-                    }
-                }
-            }
+            .nestedScroll(nestedDismissConnection)
     ) {
         Column(
             modifier = Modifier
@@ -532,15 +530,47 @@ fun DetailScreen(
             Spacer(modifier = Modifier.height(36.dp))
         }
 
-        // Top-Left Circular Back Button + Top-Right ... Menu
-        Row(
+        // Top Drag Indicator Pill + Top-Left Back Button + Top-Right ... Menu
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .pointerInput(thresholdPx) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, dragAmount ->
+                            if (dragAmount > 0f || dismissDragOffsetY > 0f) {
+                                dismissDragOffsetY = (dismissDragOffsetY + dragAmount).coerceAtLeast(0f)
+                            }
+                        },
+                        onDragEnd = {
+                            if (dismissDragOffsetY >= thresholdPx) {
+                                dismissDragOffsetY = 0f
+                                onBack()
+                            } else {
+                                dismissDragOffsetY = 0f
+                            }
+                        },
+                        onDragCancel = { dismissDragOffsetY = 0f }
+                    )
+                }
         ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.35f))
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             Box(
                 modifier = Modifier
                     .size(38.dp)
@@ -645,6 +675,7 @@ fun DetailScreen(
                     }
                 }
             }
+        }
         }
     }
 }

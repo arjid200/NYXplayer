@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
@@ -325,7 +326,7 @@ fun MainNavigation(
             .nestedScroll(scrollMorphConnection)
     ) {
         val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val bottomPad = PaddingValues(bottom = 86.dp + navBottomInset)
+        val bottomPad = PaddingValues(bottom = 96.dp + navBottomInset)
 
         AnimatedContent(
             targetState = currentTab,
@@ -403,11 +404,12 @@ fun MainNavigation(
             }
         }
 
-        // True Floating Liquid Glass Bottom Navigation Bar + Detached Search Circle
+        // True Floating Island Bottom Navigation Bar + Detached Search Circle
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             AppleTvFloatingBottomBar(
                 currentTab = currentTab,
@@ -491,14 +493,19 @@ private fun AppleTvFloatingBottomBar(
         label = "navMorphFraction"
     )
     val barHeight by animateDpAsState(
-        targetValue = if (isCondensed) 48.dp else 62.dp,
+        targetValue = if (isCondensed) 48.dp else 60.dp,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
         label = "navBarHeight"
     )
     val searchSize by animateDpAsState(
-        targetValue = if (isCondensed) 48.dp else 62.dp,
+        targetValue = if (isCondensed) 48.dp else 60.dp,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
         label = "searchBtnSize"
+    )
+    val slotWidthDp by animateDpAsState(
+        targetValue = if (isCondensed) 52.dp else 64.dp,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "navSlotWidth"
     )
 
     val activeMainIndex = mainTabs.indexOf(currentTab)
@@ -527,16 +534,14 @@ private fun AppleTvFloatingBottomBar(
     )
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
+        modifier = Modifier.wrapContentWidth(),
+        horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left/Center Main Floating Liquid Glass Pill with Hold-and-Slide Selection Lens
+        // Main Floating Island Pill (4 tabs + sliding Hold-and-Slide glass lens)
         Box(
             modifier = Modifier
-                .weight(1f)
+                .wrapContentWidth()
                 .height(barHeight)
         ) {
             // Dedicated backdrop blur + multi-layer Liquid Glass background
@@ -547,10 +552,11 @@ private fun AppleTvFloatingBottomBar(
                     .liquidGlass(CircleShape)
             )
 
-            BoxWithConstraints(
+            Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp)
+                    .wrapContentWidth()
+                    .height(barHeight)
+                    .padding(horizontal = 8.dp)
                     .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                     .pointerInput(mainTabs, isCondensed) {
                         awaitEachGesture {
@@ -590,12 +596,10 @@ private fun AppleTvFloatingBottomBar(
                     },
                 contentAlignment = Alignment.CenterStart
             ) {
-                val tabWidth = maxWidth / mainTabs.size
-
                 if (activeMainIndex >= 0 || isHoldingLens) {
                     Box(
                         modifier = Modifier
-                            .width(tabWidth)
+                            .width(slotWidthDp)
                             .height(barHeight - 10.dp)
                             .graphicsLayer {
                                 translationX = animatedLensX
@@ -618,7 +622,7 @@ private fun AppleTvFloatingBottomBar(
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.wrapContentWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     mainTabs.forEachIndexed { idx, tab ->
@@ -627,7 +631,7 @@ private fun AppleTvFloatingBottomBar(
 
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .width(slotWidthDp)
                                 .height(barHeight - 10.dp)
                                 .clip(CircleShape),
                             contentAlignment = Alignment.Center

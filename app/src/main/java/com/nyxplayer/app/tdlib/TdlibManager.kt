@@ -613,26 +613,8 @@ class TdlibManager(context: Context) {
             existing: List<ForwardedMediaItem>,
             incoming: List<ForwardedMediaItem>
         ): List<ForwardedMediaItem> {
-            val byKey = LinkedHashMap<String, ForwardedMediaItem>(existing.size + incoming.size)
-            for (item in existing) {
-                byKey[item.itemKey] = item
-            }
-            for (item in incoming) {
-                val prev = byKey[item.itemKey]
-                byKey[item.itemKey] = if (prev != null) {
-                    item.copy(
-                        thumbnailPath = item.thumbnailPath ?: prev.thumbnailPath,
-                        posterPath = item.posterPath ?: prev.posterPath,
-                        extractedFramePath = item.extractedFramePath ?: prev.extractedFramePath,
-                        localSavedUri = item.localSavedUri ?: prev.localSavedUri,
-                        remoteFileId = item.remoteFileId.ifBlank { prev.remoteFileId },
-                        uniqueFileId = item.uniqueFileId.ifBlank { prev.uniqueFileId }
-                    )
-                } else {
-                    item
-                }
-            }
-            return byKey.values.sortedWith(
+            val deduplicated = CatalogCacheRepository.deduplicateMediaItems(existing + incoming)
+            return deduplicated.sortedWith(
                 compareByDescending<ForwardedMediaItem> { it.receivedAtEpochSec }
                     .thenByDescending { it.messageId }
             )
