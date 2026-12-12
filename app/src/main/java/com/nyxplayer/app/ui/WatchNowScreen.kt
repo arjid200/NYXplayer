@@ -5,7 +5,12 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
@@ -106,9 +111,14 @@ fun WatchNowScreen(
     onPauseDownload: (String) -> Unit,
     onEnqueueBatch: (List<ForwardedMediaItem>) -> Unit,
     bottomBarPadding: PaddingValues,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSelectionMode: Boolean = false,
+    selectedEntryKeys: Set<String> = emptySet(),
+    onToggleSelection: (String) -> Unit = {},
+    onEnterSelection: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val heroEntries = remember(groupedLibrary.allEntries) {
         groupedLibrary.allEntries.take(5)
     }
@@ -331,12 +341,23 @@ fun WatchNowScreen(
                                     key = { "series_${it.seriesTitle}" },
                                     contentType = { "series_card" }
                                 ) { folder ->
+                                    val key = entryKey(folder)
+                                    val selected = key in selectedEntryKeys
                                     AppleTvPortraitPosterCard(
                                         title = folder.seriesTitle,
                                         subtitle = "${folder.seasons.size}S • ${folder.totalEpisodes} Eps",
                                         badgeText = "SERIES",
                                         artworkPath = folder.posterPath,
-                                        onClick = { onOpenDetail(folder, null) },
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = selected,
+                                        onClick = {
+                                            if (isSelectionMode) onToggleSelection(key)
+                                            else onOpenDetail(folder, null)
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onEnterSelection(key)
+                                        },
                                         modifier = Modifier.animateItem(
                                             placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
                                         )
@@ -372,6 +393,8 @@ fun WatchNowScreen(
                                     val progress = catalogDownloads[movie.item.itemKey]
                                         ?.takeIf { it.status is DownloadStatus.Downloading || it.status is DownloadStatus.Paused }
                                         ?.progress
+                                    val key = entryKey(movie)
+                                    val selected = key in selectedEntryKeys
                                     AppleTvPortraitPosterCard(
                                         title = movie.cleanTitle,
                                         subtitle = subtitle,
@@ -379,7 +402,16 @@ fun WatchNowScreen(
                                         artworkPath = MediaGroupingEngine.resolveArtworkPath(movie.item),
                                         progressFraction = progress,
                                         isSaved = catalogDownloads[movie.item.itemKey]?.status is DownloadStatus.Completed,
-                                        onClick = { onOpenDetail(movie, null) },
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = selected,
+                                        onClick = {
+                                            if (isSelectionMode) onToggleSelection(key)
+                                            else onOpenDetail(movie, null)
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onEnterSelection(key)
+                                        },
                                         modifier = Modifier.animateItem(
                                             placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
                                         )
@@ -869,6 +901,7 @@ private fun AppleTvHeroPager(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AppleTvPortraitPosterCard(
     title: String,
@@ -878,13 +911,28 @@ private fun AppleTvPortraitPosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     progressFraction: Float? = null,
-    isSaved: Boolean = false
+    isSaved: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false
 ) {
     val palette = remember(title) { posterPaletteForTitle(title) }
+    val selScale by animateFloatAsState(
+        targetValue = if (isSelected) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "portraitSelScale"
+    )
     Column(
         modifier = modifier
             .width(136.dp)
-            .clickable(onClick = onClick)
+            .graphicsLayer {
+                scaleX = selScale
+                scaleY = selScale
+            }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .bounceClick(targetScale = 0.96f),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -931,7 +979,14 @@ private fun AppleTvPortraitPosterCard(
                     )
                 }
             }
-            if (isSaved) {
+            if (isSelectionMode) {
+                AppleTvSelectionBadge(
+                    isSelected = isSelected,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                )
+            } else if (isSaved) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -1242,6 +1297,7 @@ private fun ActivePosterSpeedBadge(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AppleTvLandscapeCard(
     title: String,
@@ -1251,14 +1307,29 @@ internal fun AppleTvLandscapeCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     progressFraction: Float? = null,
-    isSaved: Boolean = false
+    isSaved: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false
 ) {
     val palette = remember(title) { posterPaletteForTitle(title) }
+    val selScale by animateFloatAsState(
+        targetValue = if (isSelected) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "landscapeSelScale"
+    )
 
     Column(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = selScale
+                scaleY = selScale
+            }
             .bounceClick(targetScale = 0.96f)
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
@@ -1301,7 +1372,14 @@ internal fun AppleTvLandscapeCard(
                     )
                 }
             }
-            if (isSaved) {
+            if (isSelectionMode) {
+                AppleTvSelectionBadge(
+                    isSelected = isSelected,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                )
+            } else if (isSaved) {
                 Surface(
                     shape = CircleShape,
                     color = AppleTvColors.FrostedGlass,
@@ -1400,6 +1478,37 @@ internal fun AppleTvEmptyState(
                     Text(actionLabel, fontWeight = FontWeight.SemiBold)
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun AppleTvSelectionBadge(
+    isSelected: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(
+                if (isSelected) AppleTvColors.TextPrimary else Color.Black.copy(alpha = 0.55f),
+                CircleShape
+            )
+            .border(
+                width = 1.5.dp,
+                color = AppleTvColors.TextPrimary,
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isSelected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "Selected",
+                tint = AppleTvColors.Background,
+                modifier = Modifier.size(15.dp)
+            )
         }
     }
 }

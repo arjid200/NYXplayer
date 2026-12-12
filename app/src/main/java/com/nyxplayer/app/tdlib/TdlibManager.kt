@@ -315,6 +315,32 @@ class TdlibManager(context: Context) {
         }
     }
 
+    fun refreshAllMetadata() {
+        val items = _mediaItems.value
+        scope.launch {
+            refreshSeriesMetadata(items)
+        }
+    }
+
+    fun removeCatalogItems(itemsToRemove: List<ForwardedMediaItem>) {
+        if (itemsToRemove.isEmpty()) return
+        val removeUids = itemsToRemove.mapNotNull { it.uniqueFileId.trim().takeIf { u -> u.isNotBlank() } }.toSet()
+        val removeContentKeys = itemsToRemove.map { CatalogCacheRepository.fallbackContentKey(it) }.toSet()
+        val removeItemKeys = itemsToRemove.map { it.itemKey }.toSet()
+
+        updateAndPersistMediaItems { current ->
+            current.filterNot { existing ->
+                val uid = existing.uniqueFileId.trim()
+                existing.itemKey in removeItemKeys ||
+                    (uid.isNotBlank() && uid in removeUids) ||
+                    CatalogCacheRepository.fallbackContentKey(existing) in removeContentKeys
+            }
+        }
+        scope.launch {
+            catalogCache.removeItems(itemsToRemove, addToDismissed = true)
+        }
+    }
+
     private fun loadInitialChatHistory(credentials: UserCredentials) {
         scope.launch {
             val chats = sendRequest(TdApi.GetChats(TdApi.ChatListMain(), 20)).getOrNull() ?: return@launch
@@ -348,16 +374,23 @@ class TdlibManager(context: Context) {
                 }
             }
 
-            collected.forEach { item ->
+            val dismissedIds = catalogCache.loadDismissedIds()
+            val filteredCollected = collected.filterNot { item ->
+                val uid = item.uniqueFileId.trim()
+                (uid.isNotBlank() && "uid:$uid" in dismissedIds) ||
+                    CatalogCacheRepository.fallbackContentKey(item) in dismissedIds
+            }
+
+            filteredCollected.forEach { item ->
                 if (item.thumbnailFileId != null && item.thumbnailPath == null) {
                     requestArtworkDownloadIfNeeded(item.thumbnailFileId)
                 }
             }
 
-            if (collected.isNotEmpty() || collectedPhotos.isNotEmpty()) {
+            if (filteredCollected.isNotEmpty() || collectedPhotos.isNotEmpty()) {
                 val photosSnapshot = snapshotPhotos()
                 updateAndPersistMediaItems { current ->
-                    val merged = if (collected.isNotEmpty()) mergeMediaItems(current, collected) else current
+                    val merged = if (filteredCollected.isNotEmpty()) mergeMediaItems(current, filteredCollected) else current
                     PosterPairingEngine.pairPosters(merged, photosSnapshot)
                 }
             }
@@ -454,6 +487,7 @@ class TdlibManager(context: Context) {
                 }
 
                 val mediaItem = extractForwardedMedia(obj.message, allowedUserId, secondaryIds) ?: return
+                catalogCache.unblockItem(mediaItem)
                 if (mediaItem.thumbnailFileId != null && mediaItem.thumbnailPath == null) {
                     requestArtworkDownloadIfNeeded(mediaItem.thumbnailFileId)
                 }

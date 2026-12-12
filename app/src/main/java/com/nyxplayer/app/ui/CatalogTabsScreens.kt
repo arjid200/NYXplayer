@@ -70,6 +70,10 @@ import com.nyxplayer.app.media.MovieEntry
 import com.nyxplayer.app.media.SeriesFolder
 import com.nyxplayer.app.storage.LocalMediaFile
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import com.nyxplayer.app.ui.theme.AppleTvColors
 import com.nyxplayer.app.ui.theme.NyxTextStyles
 
@@ -80,8 +84,13 @@ fun MoviesTabScreen(
     onOpenDetail: (MovieEntry) -> Unit,
     onPlayMovie: (ForwardedMediaItem) -> Unit,
     bottomBarPadding: PaddingValues,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSelectionMode: Boolean = false,
+    selectedEntryKeys: Set<String> = emptySet(),
+    onToggleSelection: (String) -> Unit = {},
+    onEnterSelection: (String) -> Unit = {}
 ) {
+    val haptics = LocalHapticFeedback.current
     var selectedResFilter by rememberSaveable { mutableStateOf("All") }
     val resFilters = listOf("All", "4K", "1080p", "720p")
 
@@ -175,13 +184,23 @@ fun MoviesTabScreen(
                     val tags = remember(movie.item.fileName) {
                         EtaFormatter.extractTechnicalTags(movie.item.fileName)
                     }
+                    val key = entryKey(movie)
                     AppleTvLandscapeCard(
                         title = movie.cleanTitle,
                         subtitle = formatFileSize(movie.item.fileSize),
                         badgeText = tags.firstOrNull(),
                         artworkPath = MediaGroupingEngine.resolveArtworkPath(movie.item),
                         isSaved = downloads[movie.item.itemKey]?.status is DownloadStatus.Completed,
-                        onClick = { onOpenDetail(movie) },
+                        isSelectionMode = isSelectionMode,
+                        isSelected = key in selectedEntryKeys,
+                        onClick = {
+                            if (isSelectionMode) onToggleSelection(key)
+                            else onOpenDetail(movie)
+                        },
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onEnterSelection(key)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItem(placementSpec = spring(stiffness = Spring.StiffnessMediumLow))
@@ -198,8 +217,13 @@ fun TvShowsTabScreen(
     onOpenDetail: (SeriesFolder) -> Unit,
     onPlaySeries: (SeriesFolder) -> Unit,
     bottomBarPadding: PaddingValues,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSelectionMode: Boolean = false,
+    selectedEntryKeys: Set<String> = emptySet(),
+    onToggleSelection: (String) -> Unit = {},
+    onEnterSelection: (String) -> Unit = {}
 ) {
+    val haptics = LocalHapticFeedback.current
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -248,12 +272,22 @@ fun TvShowsTabScreen(
                     key = { "tv_grid_${it.seriesTitle}" },
                     contentType = { "tv_grid_card" }
                 ) { folder ->
+                    val key = entryKey(folder)
                     AppleTvLandscapeCard(
                         title = folder.seriesTitle,
                         subtitle = "${folder.seasons.size}S • ${folder.totalEpisodes} Eps",
                         badgeText = "SERIES",
                         artworkPath = folder.posterPath,
-                        onClick = { onOpenDetail(folder) },
+                        isSelectionMode = isSelectionMode,
+                        isSelected = key in selectedEntryKeys,
+                        onClick = {
+                            if (isSelectionMode) onToggleSelection(key)
+                            else onOpenDetail(folder)
+                        },
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onEnterSelection(key)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItem(placementSpec = spring(stiffness = Spring.StiffnessMediumLow))
@@ -286,8 +320,13 @@ fun LibraryTabScreen(
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
     onOpenDetail: (MediaLibraryEntry, Int?) -> Unit,
     bottomBarPadding: PaddingValues,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSelectionMode: Boolean = false,
+    selectedEntryKeys: Set<String> = emptySet(),
+    onToggleSelection: (String) -> Unit = {},
+    onEnterSelection: (String) -> Unit = {}
 ) {
+    val haptics = LocalHapticFeedback.current
     var segment by rememberSaveable { mutableStateOf(LibrarySegment.DOWNLOADED) }
     val totalLocalBytes = remember(localFiles) { localFiles.sumOf { it.sizeBytes } }
 
@@ -659,11 +698,23 @@ fun LibraryTabScreen(
                                 is MovieEntry -> MediaGroupingEngine.resolveArtworkPath(entry.item)
                                 is SeriesFolder -> entry.posterPath
                             }
+                            val key = entryKey(entry)
+                            val isSelected = key in selectedEntryKeys
                             Surface(
-                                onClick = { onOpenDetail(entry, null) },
                                 shape = RoundedCornerShape(12.dp),
                                 color = AppleTvColors.CardSurface,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isSelectionMode) onToggleSelection(key)
+                                            else onOpenDetail(entry, null)
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onEnterSelection(key)
+                                        }
+                                    )
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
@@ -699,6 +750,9 @@ fun LibraryTabScreen(
                                             color = AppleTvColors.TextSecondary
                                         )
                                     }
+                                    if (isSelectionMode) {
+                                        AppleTvSelectionBadge(isSelected = isSelected)
+                                    }
                                 }
                             }
                         }
@@ -715,8 +769,13 @@ fun SearchTabScreen(
     downloads: Map<String, DownloadTaskState>,
     onOpenDetail: (MediaLibraryEntry, Int?) -> Unit,
     bottomBarPadding: PaddingValues,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isSelectionMode: Boolean = false,
+    selectedEntryKeys: Set<String> = emptySet(),
+    onToggleSelection: (String) -> Unit = {},
+    onEnterSelection: (String) -> Unit = {}
 ) {
+    val haptics = LocalHapticFeedback.current
     var query by rememberSaveable { mutableStateOf("") }
     var selectedTag by rememberSaveable { mutableStateOf("All") }
     val quickTags = listOf("All", "4K", "1080p", "HEVC", "Series")

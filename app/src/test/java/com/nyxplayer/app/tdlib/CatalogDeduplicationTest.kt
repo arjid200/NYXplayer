@@ -112,4 +112,31 @@ class CatalogDeduplicationTest {
         assertEquals(2L, loaded.first().messageId)
         assertEquals(20, loaded.first().fileId)
     }
+
+    @Test
+    fun catalogCacheRepository_removeItemsPersistsDismissedBlocklistUntilUnblocked() {
+        val cacheFile = File(tempFolder.root, "catalog_remove.properties")
+        val repo = CatalogCacheRepository(cacheFile)
+        val movie = ForwardedMediaItem(
+            chatId = 10L,
+            messageId = 1L,
+            fileId = 10,
+            fileName = "Avatar.2009.1080p.mkv",
+            fileSize = 2_500_000_000L,
+            mimeType = "video/x-matroska",
+            senderUserId = 1L,
+            receivedAtEpochSec = 100,
+            uniqueFileId = "uid_avatar"
+        )
+        repo.saveItems(listOf(movie))
+
+        val remaining = repo.removeItems(listOf(movie), addToDismissed = true)
+        assertEquals(0, remaining.size)
+        assertEquals(0, repo.loadItems().size)
+        val dismissed = repo.loadDismissedIds()
+        assertEquals(true, "uid:uid_avatar" in dismissed)
+
+        repo.unblockItem(movie)
+        assertEquals(false, "uid:uid_avatar" in repo.loadDismissedIds())
+    }
 }

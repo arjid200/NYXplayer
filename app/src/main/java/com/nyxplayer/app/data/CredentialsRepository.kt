@@ -34,7 +34,9 @@ data class UserCredentials(
     val apiHash: String,
     val botToken: String,
     val allowedUserId: Long = 0L,
-    val secondaryAllowedUserIds: Set<Long> = emptySet()
+    val secondaryAllowedUserIds: Set<Long> = emptySet(),
+    val fanartApiKey: String = "",
+    val tmdbApiKey: String = ""
 ) {
     val isLockedToUser: Boolean
         get() = allowedUserId > 0L || secondaryAllowedUserIds.isNotEmpty()
@@ -176,6 +178,8 @@ class CredentialsRepository(context: Context) {
                     "secondaryAllowedUserIds",
                     credentials.secondaryAllowedUserIds.filter { it > 0L }.joinToString(",")
                 )
+                setProperty("fanartApiKey", credentials.fanartApiKey)
+                setProperty("tmdbApiKey", credentials.tmdbApiKey)
             }
             return StringWriter().use { writer ->
                 props.store(writer, null)
@@ -198,6 +202,8 @@ class CredentialsRepository(context: Context) {
                     ?.filter { it > 0L }
                     ?.toSet()
                     ?: emptySet()
+                val fanartApiKey = props.getProperty("fanartApiKey").orEmpty()
+                val tmdbApiKey = props.getProperty("tmdbApiKey").orEmpty()
                 if (apiId <= 0 || apiHash.isBlank() || botToken.isBlank()) {
                     null
                 } else {
@@ -206,7 +212,9 @@ class CredentialsRepository(context: Context) {
                         apiHash = apiHash,
                         botToken = botToken,
                         allowedUserId = allowedUserId,
-                        secondaryAllowedUserIds = secondaryIds
+                        secondaryAllowedUserIds = secondaryIds,
+                        fanartApiKey = fanartApiKey,
+                        tmdbApiKey = tmdbApiKey
                     )
                 }
             } catch (_: Exception) {

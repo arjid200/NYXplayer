@@ -18,6 +18,8 @@ class CatalogCacheRepository(
     )
 
     private val ioLock = Any()
+    private val dismissedFile: File
+        get() = File(cacheFile.parentFile, "${cacheFile.nameWithoutExtension}_dismissed.properties")
 
     fun loadItems(): List<ForwardedMediaItem> = synchronized(ioLock) {
         if (!cacheFile.exists() || cacheFile.length() <= 0L) {
@@ -135,7 +137,71 @@ class CatalogCacheRepository(
         synchronized(ioLock) {
             runCatching {
                 if (cacheFile.exists()) cacheFile.delete()
+                if (dismissedFile.exists()) dismissedFile.delete()
             }
+        }
+    }
+
+    fun loadDismissedIds(): Set<String> = synchronized(ioLock) {
+        if (!dismissedFile.exists() || dismissedFile.length() <= 0L) return emptySet()
+        return runCatching {
+            dismissedFile.readLines(Charsets.UTF_8)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    fun addDismissedIds(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        synchronized(ioLock) {
+            val current = loadDismissedIds().toMutableSet()
+            current.addAll(ids.filter { it.isNotBlank() })
+            writeDismissedIdsLocked(current)
+        }
+    }
+
+    fun unblockItem(item: ForwardedMediaItem) {
+        synchronized(ioLock) {
+            val current = loadDismissedIds().toMutableSet()
+            val uid = item.uniqueFileId.trim()
+            var changed = false
+            if (uid.isNotBlank() && current.remove("uid:$uid")) changed = true
+            if (current.remove(fallbackContentKey(item))) changed = true
+            if (changed) writeDismissedIdsLocked(current)
+        }
+    }
+
+    fun removeItems(
+        itemsToRemove: List<ForwardedMediaItem>,
+        addToDismissed: Boolean = true
+    ): List<ForwardedMediaItem> = synchronized(ioLock) {
+        if (itemsToRemove.isEmpty()) return loadItems()
+        val removeUids = itemsToRemove.mapNotNull { it.uniqueFileId.trim().takeIf { u -> u.isNotBlank() } }.toSet()
+        val removeContentKeys = itemsToRemove.map { fallbackContentKey(it) }.toSet()
+        val removeItemKeys = itemsToRemove.map { it.itemKey }.toSet()
+
+        if (addToDismissed) {
+            val dismissed = loadDismissedIds().toMutableSet()
+            removeUids.forEach { dismissed.add("uid:$it") }
+            dismissed.addAll(removeContentKeys)
+            writeDismissedIdsLocked(dismissed)
+        }
+
+        val remaining = loadItems().filterNot { existing ->
+            val uid = existing.uniqueFileId.trim()
+            existing.itemKey in removeItemKeys ||
+                (uid.isNotBlank() && uid in removeUids) ||
+                fallbackContentKey(existing) in removeContentKeys
+        }
+        saveItems(remaining)
+        remaining
+    }
+
+    private fun writeDismissedIdsLocked(ids: Set<String>) {
+        runCatching {
+            dismissedFile.parentFile?.mkdirs()
+            dismissedFile.writeText(ids.joinToString("\n"), Charsets.UTF_8)
         }
     }
 

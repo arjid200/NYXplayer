@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -48,12 +49,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -84,6 +88,7 @@ import com.nyxplayer.app.ui.theme.NyxTextStyles
 import com.nyxplayer.app.ui.theme.liquidGlass
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DetailScreen(
     entry: MediaLibraryEntry,
@@ -98,6 +103,7 @@ fun DetailScreen(
     onPauseQueue: () -> Unit,
     onCancelQueue: () -> Unit,
     onRefreshSeriesMetadata: (List<ForwardedMediaItem>) -> Unit = {},
+    onRemoveCatalogItems: (List<ForwardedMediaItem>, Boolean) -> Unit = { _, _ -> },
     onRenameLocalFile: (Uri, String) -> Unit,
     onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
     onRescanFolder: () -> Unit,
@@ -107,6 +113,7 @@ fun DetailScreen(
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
     var menuExpanded by remember { mutableStateOf(false) }
+    var pendingDeleteRequest by remember { mutableStateOf<Pair<String, List<ForwardedMediaItem>>?>(null) }
 
     var dismissDragOffsetY by remember { mutableFloatStateOf(0f) }
     val animatedDismissY by animateFloatAsState(
@@ -510,7 +517,11 @@ fun DetailScreen(
                                     taskState = downloads[ep.item.itemKey],
                                     onPlay = { onPlayMedia(ep.item) },
                                     onStartOrResume = { onStartOrResumeDownload(ep.item) },
-                                    onPause = { onPauseDownload(ep.item.itemKey) }
+                                    onPause = { onPauseDownload(ep.item.itemKey) },
+                                    onDeleteClick = {
+                                        pendingDeleteRequest =
+                                            "Delete S${selectedSeason.seasonNumber} E${ep.episodeNumber}?" to listOf(ep.item)
+                                    }
                                 )
                             }
                         }
@@ -673,9 +684,71 @@ fun DetailScreen(
                             }
                         )
                     }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = if (seriesEntry != null) "Delete Entire Series" else "Delete Movie",
+                                color = AppleTvColors.ErrorRed,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            val allItems = when (entry) {
+                                is MovieEntry -> listOf(entry.item)
+                                is SeriesFolder -> entry.seasons.flatMap { it.episodes }.map { it.item }
+                            }
+                            val label = if (entry is SeriesFolder) {
+                                "Delete \"${entry.seriesTitle}\" (${allItems.size} Episodes)?"
+                            } else {
+                                "Delete \"${(entry as MovieEntry).cleanTitle}\"?"
+                            }
+                            pendingDeleteRequest = label to allItems
+                        }
+                    )
                 }
             }
         }
+        }
+
+        pendingDeleteRequest?.let { (sheetTitle, targetItems) ->
+            val anyLocal = remember(targetItems, downloads) {
+                targetItems.any { item ->
+                    downloads[item.itemKey]?.status is DownloadStatus.Completed ||
+                        !item.localSavedUri.isNullOrBlank()
+                }
+            }
+            val totalEntryItems = when (entry) {
+                is MovieEntry -> 1
+                is SeriesFolder -> entry.totalEpisodes
+            }
+            val removesWholeEntry = targetItems.size >= totalEntryItems
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { pendingDeleteRequest = null },
+                sheetState = sheetState,
+                containerColor = AppleTvColors.CardSurface,
+                contentColor = AppleTvColors.TextPrimary,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                dragHandle = null
+            ) {
+                AppleTvDeleteConfirmationSheetContent(
+                    title = sheetTitle,
+                    hasLocalFiles = anyLocal,
+                    onRemoveFromCatalog = {
+                        pendingDeleteRequest = null
+                        onRemoveCatalogItems(targetItems, false)
+                        if (removesWholeEntry) onBack()
+                    },
+                    onDeleteFilesAndRemove = {
+                        pendingDeleteRequest = null
+                        onRemoveCatalogItems(targetItems, true)
+                        if (removesWholeEntry) onBack()
+                    },
+                    onCancel = { pendingDeleteRequest = null }
+                )
+            }
         }
     }
 }
@@ -910,7 +983,8 @@ private fun AppleTvEpisodeRow(
     taskState: DownloadTaskState?,
     onPlay: () -> Unit,
     onStartOrResume: () -> Unit,
-    onPause: () -> Unit
+    onPause: () -> Unit,
+    onDeleteClick: () -> Unit
 ) {
     val item = episode.item
     val status = taskState?.status ?: DownloadStatus.Idle
@@ -1020,6 +1094,17 @@ private fun AppleTvEpisodeRow(
                         )
                     }
                 }
+            }
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = "Delete Episode",
+                    tint = AppleTvColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
 

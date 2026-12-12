@@ -50,6 +50,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.rememberModalBottomSheetState
+import com.nyxplayer.app.media.MovieEntry
+import com.nyxplayer.app.media.SeriesFolder
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -114,6 +123,7 @@ enum class AppleTvTab(
     SEARCH("Search", Icons.Rounded.Search, Icons.Outlined.Search)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainNavigation(
     mediaItems: List<ForwardedMediaItem>,
@@ -132,6 +142,7 @@ fun MainNavigation(
     onPauseQueue: () -> Unit,
     onCancelQueue: () -> Unit,
     onRefreshSeriesMetadata: (List<ForwardedMediaItem>) -> Unit = {},
+    onRemoveCatalogItems: (List<ForwardedMediaItem>, Boolean) -> Unit = { _, _ -> },
     onRenameLocalFile: (Uri, String) -> Unit,
     onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
     onPlayMedia: (ForwardedMediaItem) -> Unit,
@@ -146,6 +157,9 @@ fun MainNavigation(
     var currentTab by rememberSaveable { mutableStateOf(AppleTvTab.WATCH_NOW) }
     var selectedDetailsEntryKey by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedInitialSeasonNumber by rememberSaveable { mutableStateOf<Int?>(null) }
+    var isSelectionMode by rememberSaveable { mutableStateOf(false) }
+    var selectedEntryKeys by rememberSaveable { mutableStateOf(setOf<String>()) }
+    var showMultiDeleteSheet by remember { mutableStateOf(false) }
     var isIgnoringBattery by rememberSaveable {
         mutableStateOf(isIgnoringBatteryOptimizations(context))
     }
@@ -329,6 +343,24 @@ fun MainNavigation(
         }
     }
 
+    val toggleSelection: (String) -> Unit = { key ->
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val next = if (key in selectedEntryKeys) selectedEntryKeys - key else selectedEntryKeys + key
+        selectedEntryKeys = next
+        if (next.isEmpty()) isSelectionMode = false
+    }
+    val enterSelection: (String) -> Unit = { key ->
+        isSelectionMode = true
+        selectedEntryKeys = selectedEntryKeys + key
+    }
+
+    if (isSelectionMode && selectedDetailsEntry == null) {
+        BackHandler {
+            isSelectionMode = false
+            selectedEntryKeys = emptySet()
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -365,7 +397,11 @@ fun MainNavigation(
                         onStartOrResumeDownload = onStartOrResumeDownload,
                         onPauseDownload = onPauseDownload,
                         onEnqueueBatch = onEnqueueBatch,
-                        bottomBarPadding = bottomPad
+                        bottomBarPadding = bottomPad,
+                        isSelectionMode = isSelectionMode,
+                        selectedEntryKeys = selectedEntryKeys,
+                        onToggleSelection = toggleSelection,
+                        onEnterSelection = enterSelection
                     )
 
                     AppleTvTab.MOVIES -> MoviesTabScreen(
@@ -373,7 +409,11 @@ fun MainNavigation(
                         downloads = catalogDownloads,
                         onOpenDetail = { movie -> openDetail(movie, null) },
                         onPlayMovie = playItemSmart,
-                        bottomBarPadding = bottomPad
+                        bottomBarPadding = bottomPad,
+                        isSelectionMode = isSelectionMode,
+                        selectedEntryKeys = selectedEntryKeys,
+                        onToggleSelection = toggleSelection,
+                        onEnterSelection = enterSelection
                     )
 
                     AppleTvTab.TV_SHOWS -> TvShowsTabScreen(
@@ -382,7 +422,11 @@ fun MainNavigation(
                         onPlaySeries = { folder ->
                             firstPlayableItem(folder)?.let(playItemSmart)
                         },
-                        bottomBarPadding = bottomPad
+                        bottomBarPadding = bottomPad,
+                        isSelectionMode = isSelectionMode,
+                        selectedEntryKeys = selectedEntryKeys,
+                        onToggleSelection = toggleSelection,
+                        onEnterSelection = enterSelection
                     )
 
                     AppleTvTab.LIBRARY -> LibraryTabScreen(
@@ -401,7 +445,11 @@ fun MainNavigation(
                         onCancelDownload = onCancelDownload,
                         onStartOrResumeDownload = onStartOrResumeDownload,
                         onOpenDetail = openDetail,
-                        bottomBarPadding = bottomPad
+                        bottomBarPadding = bottomPad,
+                        isSelectionMode = isSelectionMode,
+                        selectedEntryKeys = selectedEntryKeys,
+                        onToggleSelection = toggleSelection,
+                        onEnterSelection = enterSelection
                     )
 
                     AppleTvTab.SEARCH -> SearchTabScreen(
@@ -414,26 +462,83 @@ fun MainNavigation(
             }
         }
 
-        // True Floating Island Bottom Navigation Bar + Detached Search Circle
+        // True Floating Island Bottom Navigation Bar OR Hold-to-Select Action Bar
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
-            AppleTvFloatingBottomBar(
-                currentTab = currentTab,
-                activeDownloadsCount = activeDownloadTasks.size,
-                isCondensed = isNavCondensed,
-                onExpand = { isNavCondensed = false },
-                onSelectTab = { tab ->
-                    if (tab != currentTab) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        currentTab = tab
+            if (isSelectionMode) {
+                AppleTvSelectionActionBar(
+                    selectedCount = selectedEntryKeys.size,
+                    onCancel = {
+                        isSelectionMode = false
+                        selectedEntryKeys = emptySet()
+                    },
+                    onDeleteClick = { showMultiDeleteSheet = true }
+                )
+            } else {
+                AppleTvFloatingBottomBar(
+                    currentTab = currentTab,
+                    activeDownloadsCount = activeDownloadTasks.size,
+                    isCondensed = isNavCondensed,
+                    onExpand = { isNavCondensed = false },
+                    onSelectTab = { tab ->
+                        if (tab != currentTab) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentTab = tab
+                        }
+                        isNavCondensed = false
                     }
-                    isNavCondensed = false
+                )
+            }
+        }
+
+        if (showMultiDeleteSheet) {
+            val selectedItems = remember(selectedEntryKeys, groupedLibrary) {
+                groupedLibrary.allEntries
+                    .filter { entryKey(it) in selectedEntryKeys }
+                    .flatMap { entry ->
+                        when (entry) {
+                            is MovieEntry -> listOf(entry.item)
+                            is SeriesFolder -> entry.seasons.flatMap { it.episodes }.map { it.item }
+                        }
+                    }
+            }
+            val anyHasLocalFile = remember(selectedItems, catalogDownloads, localFiles) {
+                selectedItems.any { item ->
+                    catalogDownloads[item.itemKey]?.status is DownloadStatus.Completed ||
+                        LocalLibraryManager.findMatchingLocalFile(item.fileName, item.fileSize, localFiles) != null
                 }
-            )
+            }
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { showMultiDeleteSheet = false },
+                sheetState = sheetState,
+                containerColor = AppleTvColors.CardSurface,
+                contentColor = AppleTvColors.TextPrimary,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                dragHandle = null
+            ) {
+                AppleTvDeleteConfirmationSheetContent(
+                    title = "Remove ${selectedEntryKeys.size} Selected Item${if (selectedEntryKeys.size == 1) "" else "s"}?",
+                    hasLocalFiles = anyHasLocalFile,
+                    onRemoveFromCatalog = {
+                        showMultiDeleteSheet = false
+                        onRemoveCatalogItems(selectedItems, false)
+                        isSelectionMode = false
+                        selectedEntryKeys = emptySet()
+                    },
+                    onDeleteFilesAndRemove = {
+                        showMultiDeleteSheet = false
+                        onRemoveCatalogItems(selectedItems, true)
+                        isSelectionMode = false
+                        selectedEntryKeys = emptySet()
+                    },
+                    onCancel = { showMultiDeleteSheet = false }
+                )
+            }
         }
 
         // Apple TV Full-Screen Detail View Overlay
@@ -465,6 +570,7 @@ fun MainNavigation(
                     onPauseQueue = onPauseQueue,
                     onCancelQueue = onCancelQueue,
                     onRefreshSeriesMetadata = onRefreshSeriesMetadata,
+                    onRemoveCatalogItems = onRemoveCatalogItems,
                     onRenameLocalFile = onRenameLocalFile,
                     onDeleteLocalFile = onDeleteLocalFile,
                     onRescanFolder = onRescanLocalLibrary,
@@ -726,6 +832,125 @@ private fun AppleTvFloatingBottomBar(
                 contentDescription = "Search",
                 tint = AppleTvColors.TextPrimary,
                 modifier = Modifier.size(24.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppleTvSelectionActionBar(
+    selectedCount: Int,
+    onCancel: () -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .liquidGlass(CircleShape)
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Cancel",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = AppleTvColors.TextPrimary,
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(onClick = onCancel)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+        Text(
+            text = "$selectedCount Selected",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = AppleTvColors.TextPrimary
+        )
+        Button(
+            onClick = onDeleteClick,
+            enabled = selectedCount > 0,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AppleTvColors.ErrorRed,
+                contentColor = AppleTvColors.TextPrimary
+            ),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = "Delete",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+internal fun AppleTvDeleteConfirmationSheetContent(
+    title: String,
+    hasLocalFiles: Boolean,
+    onRemoveFromCatalog: () -> Unit,
+    onDeleteFilesAndRemove: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = title,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = AppleTvColors.TextPrimary,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        Surface(
+            onClick = onRemoveFromCatalog,
+            shape = RoundedCornerShape(14.dp),
+            color = AppleTvColors.SecondarySurface,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Remove from NyxPlayer",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AppleTvColors.ErrorRed,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+            )
+        }
+        if (hasLocalFiles) {
+            Surface(
+                onClick = onDeleteFilesAndRemove,
+                shape = RoundedCornerShape(14.dp),
+                color = AppleTvColors.ErrorRed.copy(alpha = 0.16f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Delete Downloaded File & Remove",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AppleTvColors.ErrorRed,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                )
+            }
+        }
+        Surface(
+            onClick = onCancel,
+            shape = RoundedCornerShape(14.dp),
+            color = AppleTvColors.SecondarySurface,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Cancel",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = AppleTvColors.TextPrimary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
             )
         }
     }

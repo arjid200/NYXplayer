@@ -15,44 +15,40 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Sensors
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Sensors
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -64,22 +60,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.nyxplayer.app.R
 import com.nyxplayer.app.data.UserCredentials
 import com.nyxplayer.app.tdlib.ConnectionState
-import com.nyxplayer.app.ui.theme.NyxColors
+import com.nyxplayer.app.ui.theme.AppleTvColors
 import com.nyxplayer.app.ui.theme.NyxTextStyles
+import com.nyxplayer.app.ui.theme.liquidGlass
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 
@@ -96,6 +97,7 @@ fun SetupScreen(
     detectedSenderIds: SharedFlow<Long>? = null
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     DisposableEffect(context) {
         val window = (context as? Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -114,663 +116,596 @@ fun SetupScreen(
         mutableStateOf(initialCredentials?.botToken.orEmpty())
     }
     var allowedUserIdText by rememberSaveable(initialCredentials) {
-        mutableStateOf(
-            initialCredentials?.allowedUserId
-                ?.takeIf { it != 0L }
-                ?.toString()
-                .orEmpty()
-        )
+        val primary = initialCredentials?.allowedUserId?.takeIf { it > 0L }?.toString()
+        val secondary = initialCredentials?.secondaryAllowedUserIds
+            ?.filter { it > 0L }
+            ?.joinToString(", ")
+            .orEmpty()
+        mutableStateOf(listOfNotNull(primary, secondary.takeIf { it.isNotBlank() }).joinToString(", "))
     }
-    var secondaryUserIdsText by rememberSaveable(initialCredentials) {
-        mutableStateOf(
-            initialCredentials?.secondaryAllowedUserIds
-                ?.filter { it > 0L }
-                ?.joinToString(", ")
-                .orEmpty()
-        )
-    }
-    var showBotToken by rememberSaveable { mutableStateOf(false) }
-    var lockBotExpanded by rememberSaveable {
-        mutableStateOf((initialCredentials?.allowedUserId ?: 0L) != 0L)
-    }
-    var isDetectingUserId by remember { mutableStateOf(false) }
-    var showShareSheet by rememberSaveable { mutableStateOf(false) }
-    var validationError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(isDetectingUserId, detectedSenderIds) {
-        if (isDetectingUserId && detectedSenderIds != null) {
+    var lockEnabled by rememberSaveable(initialCredentials) {
+        mutableStateOf((initialCredentials?.allowedUserId ?: 0L) > 0L)
+    }
+    var showApiHash by rememberSaveable { mutableStateOf(false) }
+    var showBotToken by rememberSaveable { mutableStateOf(false) }
+    var validationError by rememberSaveable { mutableStateOf<String?>(null) }
+    var guideExpanded by rememberSaveable { mutableStateOf(initialCredentials == null) }
+    var showShareGuide by rememberSaveable { mutableStateOf(false) }
+    var isWaitingForAutoDetect by rememberSaveable { mutableStateOf(false) }
+    var autoDetectedMessage by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isWaitingForAutoDetect, detectedSenderIds) {
+        if (isWaitingForAutoDetect && detectedSenderIds != null) {
             val capturedId = detectedSenderIds.first { it > 0L }
-            allowedUserIdText = capturedId.toString()
-            isDetectingUserId = false
-            lockBotExpanded = true
-            validationError = null
+            val existingIds = allowedUserIdText.split(',')
+                .mapNotNull { it.trim().toLongOrNull() }
+                .filter { it > 0L }
+            val merged = (listOf(capturedId) + existingIds.filter { it != capturedId })
+                .distinct()
+                .joinToString(", ")
+            allowedUserIdText = merged
+            lockEnabled = true
+            isWaitingForAutoDetect = false
+            autoDetectedMessage = "Locked to ID: $capturedId"
         }
     }
 
     val isConnecting = connectionState is ConnectionState.Connecting
+    val parsedIds = remember(allowedUserIdText, lockEnabled) {
+        if (!lockEnabled) emptyList()
+        else allowedUserIdText.split(',').mapNotNull { it.trim().toLongOrNull() }.filter { it > 0L }
+    }
 
-    val textFieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = NyxColors.SurfaceDim,
-        unfocusedContainerColor = NyxColors.SurfaceDim,
-        focusedBorderColor = NyxColors.CobaltBright,
-        unfocusedBorderColor = NyxColors.OutlineVariant,
-        focusedTextColor = NyxColors.TextPrimary,
-        unfocusedTextColor = NyxColors.TextPrimary,
-        focusedLabelColor = NyxColors.CobaltSoft,
-        unfocusedLabelColor = NyxColors.TextSecondary,
-        cursorColor = NyxColors.Azure
-    )
-
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = NyxColors.Surface,
-        topBar = {
-            if (canNavigateBack) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = NyxColors.Surface,
-                        titleContentColor = NyxColors.TextPrimary
-                    ),
-                    title = {
-                        Text(
-                            text = "Bot Credentials",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Back",
-                                tint = NyxColors.TextPrimary
-                            )
-                        }
-                    }
-                )
-            }
-        }
-    ) { innerPadding ->
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AppleTvColors.Background)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Minimalist Brand Header with Actual Adaptive Vector Icon
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(top = if (canNavigateBack) 4.dp else 12.dp)
+            // Top Bar: Back pill + Share button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF0A0B0F),
-                    border = BorderStroke(1.dp, NyxColors.OutlineVariant),
-                    modifier = Modifier
-                        .size(64.dp)
-                        .shadow(16.dp, RoundedCornerShape(16.dp), ambientColor = NyxColors.Cobalt)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_launcher_foreground),
-                            contentDescription = "NyxPlayer Logo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(86.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = "NyxPlayer",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = NyxColors.TextPrimary
-                )
-                Text(
-                    text = "Bring Your Own Keys • Zero Server • Private",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NyxColors.TextSecondary,
-                    textAlign = TextAlign.Center
-                )
-            }
-
-            // Credentials Form Card
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = NyxColors.SurfaceContainer),
-                border = BorderStroke(1.dp, NyxColors.OutlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    OutlinedTextField(
-                        value = apiIdText,
-                        onValueChange = {
-                            apiIdText = it.filter { ch -> ch.isDigit() }
-                            validationError = null
-                        },
-                        label = { Text("API ID") },
-                        placeholder = { Text("e.g. 24891034") },
-                        textStyle = NyxTextStyles.TabularMono,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = textFieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = apiHashText,
-                        onValueChange = {
-                            apiHashText = it.trim()
-                            validationError = null
-                        },
-                        label = { Text("API Hash") },
-                        placeholder = { Text("32-character hex string") },
-                        textStyle = NyxTextStyles.TabularMono,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = textFieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = botTokenText,
-                        onValueChange = {
-                            botTokenText = it.trim()
-                            validationError = null
-                        },
-                        label = { Text("Bot Token") },
-                        placeholder = { Text("123456789:AAH...") },
-                        textStyle = NyxTextStyles.TabularMono,
-                        singleLine = true,
-                        leadingIcon = {
+                    if (canNavigateBack) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .liquidGlass(CircleShape)
+                                .clickable(onClick = onBack),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
-                                imageVector = Icons.Default.Key,
-                                contentDescription = null,
-                                tint = NyxColors.CobaltSoft,
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = AppleTvColors.TextPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
-                        },
-                        visualTransformation = if (showBotToken) {
-                            VisualTransformation.None
-                        } else {
-                            PasswordVisualTransformation()
-                        },
-                        trailingIcon = {
-                            IconButton(onClick = { showBotToken = !showBotToken }) {
-                                Icon(
-                                    imageVector = if (showBotToken) {
-                                        Icons.Default.VisibilityOff
-                                    } else {
-                                        Icons.Default.Visibility
-                                    },
-                                    contentDescription = if (showBotToken) "Hide token" else "Show token",
-                                    tint = NyxColors.TextSecondary
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = textFieldColors,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    // Security Lock: Allowed Telegram User ID + One-Tap Auto-Detect
-                    val activeLockId = allowedUserIdText.trim().toLongOrNull()?.takeIf { it > 0L }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF14161F),
-                        border = BorderStroke(
-                            1.dp,
-                            if (activeLockId != null) Color(0xFF10B981).copy(alpha = 0.55f) else Color(0xFF242838)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { lockBotExpanded = !lockBotExpanded }
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = null,
-                                        tint = if (activeLockId != null) Color(0xFF10B981) else NyxColors.CobaltSoft,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Column {
-                                        Text(
-                                            text = "Allowed Telegram User ID (Security Lock)",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = NyxColors.TextPrimary
-                                        )
-                                        if (activeLockId != null) {
-                                            Text(
-                                                text = "Locked to ID: $activeLockId",
-                                                style = NyxTextStyles.TabularMono.copy(
-                                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                                    color = Color(0xFF10B981)
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                                Icon(
-                                    imageVector = if (lockBotExpanded) {
-                                        Icons.Default.ExpandLess
-                                    } else {
-                                        Icons.Default.ExpandMore
-                                    },
-                                    contentDescription = null,
-                                    tint = NyxColors.TextSecondary
-                                )
-                            }
-
-                            AnimatedVisibility(visible = lockBotExpanded) {
-                                Column(
-                                    modifier = Modifier.padding(
-                                        start = 12.dp,
-                                        end = 12.dp,
-                                        bottom = 12.dp
-                                    ),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        OutlinedTextField(
-                                            value = allowedUserIdText,
-                                            onValueChange = {
-                                                allowedUserIdText = it.filter { ch -> ch.isDigit() }
-                                                validationError = null
-                                            },
-                                            label = { Text("Allowed Telegram User ID") },
-                                            placeholder = { Text("Numeric User ID") },
-                                            textStyle = NyxTextStyles.TabularMono,
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = textFieldColors,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        OutlinedButton(
-                                            onClick = {
-                                                if (connectionState is ConnectionState.Connected && detectedSenderIds != null) {
-                                                    isDetectingUserId = !isDetectingUserId
-                                                    validationError = null
-                                                } else {
-                                                    validationError = "Connect your bot first, then tap Detect from Bot."
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (isDetectingUserId) Color(0xFF00E5FF) else Color(0xFF242838)
-                                            ),
-                                            modifier = Modifier.height(54.dp)
-                                        ) {
-                                            if (isDetectingUserId) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(16.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = Color(0xFF00E5FF)
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Default.Sensors,
-                                                    contentDescription = "Detect from Bot",
-                                                    tint = Color(0xFF00E5FF),
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = if (isDetectingUserId) "Listening" else "Detect",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color(0xFF00E5FF)
-                                            )
-                                        }
-                                    }
-
-                                    if (isDetectingUserId) {
-                                        Text(
-                                            text = "Send \"hi\" or /start to your bot in Telegram now to capture your User ID automatically.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFF00E5FF)
-                                        )
-                                    } else if (activeLockId != null) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.CheckCircle,
-                                                contentDescription = null,
-                                                tint = Color(0xFF10B981),
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Text(
-                                                text = "Locked to ID: $activeLockId",
-                                                style = NyxTextStyles.TabularMono.copy(
-                                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                                    color = Color(0xFF10B981)
-                                                )
-                                            )
-                                        }
-                                    }
-
-                                    OutlinedTextField(
-                                        value = secondaryUserIdsText,
-                                        onValueChange = { raw ->
-                                            secondaryUserIdsText = raw.filter { it.isDigit() || it == ',' || it == ' ' }
-                                        },
-                                        label = { Text("Secondary User IDs (Optional)") },
-                                        placeholder = { Text("e.g. 123456789, 987654321") },
-                                        textStyle = NyxTextStyles.TabularMono,
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = textFieldColors,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-
-                                    Text(
-                                        text = "Only files forwarded by this Telegram User ID are accepted. Get yours from @userinfobot or tap Detect.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = NyxColors.TextSecondary
-                                    )
-                                }
-                            }
                         }
                     }
+                    Text(
+                        text = "Bot & Account",
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AppleTvColors.TextPrimary
+                    )
+                }
 
-                    // Detailed Step-by-Step Setup Guide
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = NyxColors.SurfaceDim,
-                        border = BorderStroke(1.dp, NyxColors.OutlineVariant),
-                        modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .liquidGlass(CircleShape)
+                        .clickable { showShareGuide = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = "Share App",
+                        tint = AppleTvColors.TextPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (initialCredentials == null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(AppleTvColors.CardSurface),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                            contentDescription = "NyxPlayer",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Text(
+                        text = "Connect Your Private Telegram Bot",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AppleTvColors.TextPrimary,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Keys stay encrypted in Android Keystore. No phone login required.",
+                        fontSize = 13.sp,
+                        color = AppleTvColors.TextSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            // Section 1: TELEGRAM BOT & SECURITY
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "TELEGRAM BOT & SECURITY",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleTvColors.TextSecondary,
+                    letterSpacing = 0.6.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = AppleTvColors.CardSurface,
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.10f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        AppleTvInputRow(
+                            label = "API ID",
+                            value = apiIdText,
+                            onValueChange = {
+                                apiIdText = it.filter { ch -> ch.isDigit() }
+                                validationError = null
+                            },
+                            placeholder = "12345678",
+                            keyboardType = KeyboardType.Number
+                        )
+                        AppleTvHairline()
+
+                        AppleTvInputRow(
+                            label = "API Hash",
+                            value = apiHashText,
+                            onValueChange = {
+                                apiHashText = it.trim()
+                                validationError = null
+                            },
+                            placeholder = "32-char hex string",
+                            isSecret = true,
+                            revealed = showApiHash,
+                            onToggleReveal = { showApiHash = !showApiHash }
+                        )
+                        AppleTvHairline()
+
+                        AppleTvInputRow(
+                            label = "Bot Token",
+                            value = botTokenText,
+                            onValueChange = {
+                                botTokenText = it.trim()
+                                validationError = null
+                            },
+                            placeholder = "123456:ABC-DEF...",
+                            isSecret = true,
+                            revealed = showBotToken,
+                            onToggleReveal = { showBotToken = !showBotToken }
+                        )
+                        AppleTvHairline()
+
+                        // User ID Security Lock Switch Row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                                    contentDescription = null,
-                                    tint = NyxColors.AzureBright,
-                                    modifier = Modifier.size(16.dp)
-                                )
                                 Text(
-                                    text = "HOW TO GET YOUR KEYS",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = NyxColors.CobaltSoft
+                                    text = "User ID Lock",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = AppleTvColors.TextPrimary
                                 )
+                                if (parsedIds.isNotEmpty()) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = AppleTvColors.Emerald.copy(alpha = 0.18f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Lock,
+                                                contentDescription = null,
+                                                tint = AppleTvColors.Emerald,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Text(
+                                                text = "Locked",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = AppleTvColors.Emerald
+                                            )
+                                        }
+                                    }
+                                }
                             }
+                            Switch(
+                                checked = lockEnabled,
+                                onCheckedChange = { enabled ->
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    lockEnabled = enabled
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = AppleTvColors.Emerald,
+                                    uncheckedThumbColor = Color.White,
+                                    uncheckedTrackColor = Color(0xFF39393D),
+                                    uncheckedBorderColor = Color.Transparent
+                                )
+                            )
+                        }
 
-                            SetupStepItem(
-                                number = "1",
-                                title = "API ID & API Hash",
-                                body = "Open my.telegram.org, sign in, go to API development tools, create an app, and copy App api_id & App api_hash."
-                            )
-                            SetupStepItem(
-                                number = "2",
-                                title = "Bot Token",
-                                body = "Message @BotFather on Telegram, send /newbot, copy the HTTP API Token, then open your new bot's chat and tap Start."
-                            )
-                            SetupStepItem(
-                                number = "3",
-                                title = "Telegram User ID (Optional Lock)",
-                                body = "Message @userinfobot on Telegram to get your numeric Id and paste it above so only your forwarded videos are accepted."
+                        if (lockEnabled) {
+                            AppleTvHairline()
+                            AppleTvInputRow(
+                                label = "Allowed IDs",
+                                value = allowedUserIdText,
+                                onValueChange = {
+                                    allowedUserIdText = it.filter { ch -> ch.isDigit() || ch == ',' || ch == ' ' }
+                                    autoDetectedMessage = null
+                                },
+                                placeholder = "e.g. 987654321",
+                                keyboardType = KeyboardType.Number,
+                                trailingAction = if (connectionState is ConnectionState.Connected) {
+                                    {
+                                        Surface(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                autoDetectedMessage = null
+                                                isWaitingForAutoDetect = !isWaitingForAutoDetect
+                                            },
+                                            shape = CircleShape,
+                                            color = Color.White.copy(alpha = 0.12f)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Sensors,
+                                                    contentDescription = null,
+                                                    tint = AppleTvColors.CyanAccent,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = if (isWaitingForAutoDetect) "Listening..." else "Auto-Detect",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = AppleTvColors.TextPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else null
                             )
                         }
                     }
                 }
-            }
 
-            val activeError = validationError ?: (connectionState as? ConnectionState.Error)?.message
-            if (activeError != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = NyxColors.ErrorContainer,
-                    border = BorderStroke(1.dp, NyxColors.ErrorRed.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                if (autoDetectedMessage != null) {
                     Text(
-                        text = activeError,
-                        color = NyxColors.OnErrorContainer,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(14.dp)
+                        text = autoDetectedMessage!!,
+                        fontSize = 12.sp,
+                        color = AppleTvColors.Emerald,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     )
                 }
             }
 
-            // Primary Action + Live Status Pill
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Button(
-                    onClick = {
-                        val parsedApiId = apiIdText.trim().toIntOrNull()
-                        val trimmedHash = apiHashText.trim()
-                        val trimmedToken = botTokenText.trim()
-                        val parsedAllowedId = if (allowedUserIdText.isBlank()) {
-                            0L
-                        } else {
-                            allowedUserIdText.trim().toLongOrNull()
-                        }
-
-                        when {
-                            parsedApiId == null || parsedApiId <= 0 -> {
-                                validationError = "Please enter a valid positive numeric API ID."
-                            }
-                            trimmedHash.isBlank() -> {
-                                validationError = "API Hash cannot be blank."
-                            }
-                            trimmedToken.isBlank() || !trimmedToken.contains(":") -> {
-                                validationError = "Please enter a valid Bot Token from @BotFather."
-                            }
-                            parsedAllowedId == null -> {
-                                validationError = "Allowed User ID must be a valid number."
-                            }
-                            else -> {
-                                validationError = null
-                                val parsedSecondaryIds = secondaryUserIdsText
-                                    .split(',')
-                                    .mapNotNull { it.trim().toLongOrNull() }
-                                    .filter { it > 0L }
-                                    .toSet()
-                                onSaveAndConnect(
-                                    UserCredentials(
-                                        apiId = parsedApiId,
-                                        apiHash = trimmedHash,
-                                        botToken = trimmedToken,
-                                        allowedUserId = parsedAllowedId,
-                                        secondaryAllowedUserIds = parsedSecondaryIds
-                                    )
-                                )
-                            }
-                        }
-                    },
-                    enabled = !isConnecting,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NyxColors.CobaltPrimary,
-                        contentColor = Color.White
-                    ),
+            // Status / Error Banner
+            val errorMsg = validationError ?: (connectionState as? ConnectionState.Error)?.message
+            if (errorMsg != null) {
+                Surface(
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, NyxColors.CobaltBright.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
+                    color = AppleTvColors.ErrorRed.copy(alpha = 0.14f),
+                    border = BorderStroke(0.5.dp, AppleTvColors.ErrorRed.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (isConnecting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("Connecting...")
-                    } else {
-                        Text(
-                            text = "Save & Connect",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                    Text(
+                        text = errorMsg,
+                        fontSize = 13.sp,
+                        color = AppleTvColors.ErrorRed,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
                 }
-
-                // Status Pill
-                val (dotColor, statusText) = when (connectionState) {
-                    is ConnectionState.Connected -> NyxColors.Mint to "Connected • TDLib Ready"
-                    is ConnectionState.Connecting -> NyxColors.Azure to "Connecting to Telegram..."
-                    is ConnectionState.Error -> NyxColors.ErrorRed to "Connection Error"
-                    is ConnectionState.NoCredentials -> NyxColors.TextSecondary to "Waiting for credentials"
-                }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = NyxColors.SurfaceContainer,
-                    border = BorderStroke(1.dp, NyxColors.OutlineVariant)
+            } else if (connectionState is ConnectionState.Connected) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                        Text(
-                            text = statusText,
-                            style = NyxTextStyles.TabularMono.copy(
-                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                                color = NyxColors.TextSecondary
-                            )
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = AppleTvColors.Emerald,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Telegram Bot Connected",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AppleTvColors.Emerald
+                    )
                 }
-
-                if (initialCredentials != null) {
-                    OutlinedButton(
-                        onClick = onClearCredentials,
-                        enabled = !isConnecting,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, NyxColors.OutlineVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = NyxColors.TextSecondary
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Clear Saved Credentials", color = NyxColors.TextSecondary)
-                    }
-                }
-
-                // Subtle Share with Friends chip
-                Surface(
-                    onClick = { showShareSheet = true },
-                    shape = RoundedCornerShape(50),
-                    color = NyxColors.SurfaceContainer,
-                    border = BorderStroke(1.dp, NyxColors.OutlineVariant)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = null,
-                            tint = NyxColors.AzureBright,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = "Share with Friends",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NyxColors.AzureBright
-                        )
-                    }
-                }
-
-                Text(
-                    text = "Keys stay encrypted in Android Keystore. Zero telemetry.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = NyxColors.TextSecondary.copy(alpha = 0.8f),
-                    textAlign = TextAlign.Center
-                )
             }
+
+            // Crisp White Pill Save & Reconnect Button
+            Button(
+                onClick = {
+                    val apiId = apiIdText.trim().toIntOrNull()
+                    val apiHash = apiHashText.trim()
+                    val botToken = botTokenText.trim()
+                    if (apiId == null || apiId <= 0) {
+                        validationError = "Enter a valid numeric API ID."
+                        return@Button
+                    }
+                    if (apiHash.length < 16) {
+                        validationError = "Enter a valid API Hash."
+                        return@Button
+                    }
+                    if (!botToken.contains(":")) {
+                        validationError = "Enter a valid Bot Token from @BotFather."
+                        return@Button
+                    }
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val primaryId = parsedIds.firstOrNull() ?: 0L
+                    val secondaryIds = parsedIds.drop(1).toSet()
+                    onSaveAndConnect(
+                        UserCredentials(
+                            apiId = apiId,
+                            apiHash = apiHash,
+                            botToken = botToken,
+                            allowedUserId = primaryId,
+                            secondaryAllowedUserIds = secondaryIds,
+                            fanartApiKey = initialCredentials?.fanartApiKey.orEmpty(),
+                            tmdbApiKey = initialCredentials?.tmdbApiKey.orEmpty()
+                        )
+                    )
+                },
+                enabled = !isConnecting,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AppleTvColors.TextPrimary,
+                    contentColor = AppleTvColors.Background
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+            ) {
+                if (isConnecting) {
+                    CircularProgressIndicator(
+                        color = AppleTvColors.Background,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("Connecting...", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                } else {
+                    Text("Save & Reconnect", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // Expandable 3-Step Setup Guide
+            Surface(
+                onClick = { guideExpanded = !guideExpanded },
+                shape = RoundedCornerShape(16.dp),
+                color = AppleTvColors.CardSurface,
+                border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.10f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                                contentDescription = null,
+                                tint = AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Quick-Start Setup Guide",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppleTvColors.TextPrimary
+                            )
+                        }
+                        Icon(
+                            imageVector = if (guideExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = AppleTvColors.TextSecondary
+                        )
+                    }
+                    AnimatedVisibility(visible = guideExpanded) {
+                        Column(
+                            modifier = Modifier.padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "1. Visit my.telegram.org -> API development tools to copy your API ID & API Hash.",
+                                fontSize = 13.sp,
+                                color = AppleTvColors.TextSecondary
+                            )
+                            Text(
+                                text = "2. Message @BotFather with /newbot to get your Bot Token, then tap Start in your new bot's chat.",
+                                fontSize = 13.sp,
+                                color = AppleTvColors.TextSecondary
+                            )
+                            Text(
+                                text = "3. Get your numeric User ID from @userinfobot (or tap Auto-Detect) to lock your bot.",
+                                fontSize = 13.sp,
+                                color = AppleTvColors.TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (initialCredentials != null) {
+                Surface(
+                    onClick = onClearCredentials,
+                    shape = RoundedCornerShape(16.dp),
+                    color = AppleTvColors.CardSurface,
+                    border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.10f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            tint = AppleTvColors.ErrorRed,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Clear Saved Credentials",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppleTvColors.ErrorRed
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
         }
     }
 
-    if (showShareSheet) {
-        ShareGuideSheet(onDismiss = { showShareSheet = false })
+    if (showShareGuide) {
+        ShareGuideSheet(onDismiss = { showShareGuide = false })
     }
 }
 
 @Composable
-private fun SetupStepItem(
-    number: String,
-    title: String,
-    body: String
+internal fun AppleTvInputRow(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    isSecret: Boolean = false,
+    revealed: Boolean = true,
+    onToggleReveal: (() -> Unit)? = null,
+    trailingAction: (@Composable () -> Unit)? = null
 ) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(NyxColors.PrimaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = number,
-                style = NyxTextStyles.TabularMono.copy(
-                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                    fontWeight = FontWeight.Bold,
-                    color = NyxColors.AzureBright
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = AppleTvColors.TextPrimary,
+            modifier = Modifier.width(104.dp)
+        )
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    fontSize = 14.sp,
+                    color = AppleTvColors.TextSecondary.copy(alpha = 0.65f)
                 )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = NyxTextStyles.TabularMono.copy(
+                    fontSize = 14.sp,
+                    color = AppleTvColors.TextPrimary
+                ),
+                cursorBrush = SolidColor(AppleTvColors.TextPrimary),
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                visualTransformation = if (isSecret && !revealed) {
+                    PasswordVisualTransformation()
+                } else {
+                    VisualTransformation.None
+                },
+                modifier = Modifier.fillMaxWidth()
             )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = NyxColors.TextPrimary
-            )
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodySmall,
-                color = NyxColors.TextSecondary
-            )
+        if (trailingAction != null) {
+            Spacer(Modifier.width(8.dp))
+            trailingAction()
+        }
+        if (isSecret && onToggleReveal != null) {
+            IconButton(
+                onClick = onToggleReveal,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    imageVector = if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                    contentDescription = if (revealed) "Hide" else "Show",
+                    tint = AppleTvColors.TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
+}
+
+@Composable
+internal fun AppleTvHairline() {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = Color.White.copy(alpha = 0.10f),
+        modifier = Modifier.padding(start = 16.dp)
+    )
 }

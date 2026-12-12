@@ -338,6 +338,14 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onBack = { isShowingSettings = false },
                                     onEditKeys = { isEditingSettings = true },
+                                    onSaveMetadataKeys = { fanart, tmdb ->
+                                        scope.launch {
+                                            app.credentialsRepository.saveCredentials(
+                                                creds.copy(fanartApiKey = fanart, tmdbApiKey = tmdb)
+                                            )
+                                        }
+                                    },
+                                    onRefreshAllMetadata = { app.tdlibManager.refreshAllMetadata() },
                                     onResetDatabase = {
                                         scope.launch {
                                             app.resetCredentials()
@@ -381,6 +389,18 @@ class MainActivity : ComponentActivity() {
                                 onCancelQueue = { app.cancelBatchQueue() },
                                 onRefreshSeriesMetadata = { items ->
                                     scope.launch { app.tdlibManager.refreshSeriesMetadata(items) }
+                                },
+                                onRemoveCatalogItems = { items, deleteLocal ->
+                                    if (deleteLocal) {
+                                        items.forEach { item ->
+                                            val uri = app.localLibraryManager.findMatch(item)?.mediaStoreUri
+                                                ?: item.localSavedUri?.let { Uri.parse(it) }
+                                            if (uri != null) {
+                                                performDelete(uri, item)
+                                            }
+                                        }
+                                    }
+                                    app.tdlibManager.removeCatalogItems(items)
                                 },
                                 onRenameLocalFile = { uri, name -> pendingRenameTarget = uri to name },
                                 onDeleteLocalFile = { uri, name, linked ->
