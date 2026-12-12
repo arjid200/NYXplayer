@@ -10,6 +10,8 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.compose.runtime.Immutable
+import com.nyxplayer.app.security.HeaderCheckResult
+import com.nyxplayer.app.security.MediaSecurityValidator
 import com.nyxplayer.app.storage.LocalLibraryManager
 import com.nyxplayer.app.storage.LocalMediaFile
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
@@ -404,6 +406,16 @@ class ChunkDownloadManager private constructor(
     ) {
         val manager = requireNotNull(tdlibManager)
         val key = initialItem.itemKey
+        if (!MediaSecurityValidator.isAllowedVideoMetadata(initialItem.fileName, initialItem.mimeType)) {
+            updateTask(key, initialItem) {
+                it.copy(
+                    status = DownloadStatus.Error("Blocked Unsafe File: Unsupported or dangerous file type"),
+                    speedBytesPerSec = 0L
+                )
+            }
+            return
+        }
+
         val metaFile = metaFileFor(key)
         val existingMeta = if (metaFile.exists()) readMeta(metaFile) else null
 
@@ -424,6 +436,7 @@ class ChunkDownloadManager private constructor(
 
         try {
             var completedFile: TdApi.File? = null
+            var earlyHeaderVerified = false
 
             while (completedFile == null) {
                 awaitGlobalFloodWaitIfNeeded(key, initialItem)
@@ -504,6 +517,22 @@ class ChunkDownloadManager private constructor(
                                     lastProgressAtMs.set(System.currentTimeMillis())
                                 }
 
+                                if (!earlyHeaderVerified &&
+                                    downloaded >= MediaSecurityValidator.HEADER_INSPECT_BYTES &&
+                                    file.local?.path?.isNotBlank() == true
+                                ) {
+                                    val candidate = File(file.local.path)
+                                    when (val check = MediaSecurityValidator.verifyFileHeader(candidate)) {
+                                        is HeaderCheckResult.Valid -> earlyHeaderVerified = true
+                                        is HeaderCheckResult.Blocked -> {
+                                            manager.sendRequest(TdApi.CancelDownloadFile(fid, false))
+                                            manager.sendRequest(TdApi.DeleteFile(fid))
+                                            metaFile.delete()
+                                            throw IllegalStateException("Blocked Unsafe File: ${check.reason}")
+                                        }
+                                    }
+                                }
+
                                 val now = System.currentTimeMillis()
                                 val dtMs = now - lastSampleTimeMs
                                 if (dtMs >= SPEED_SAMPLE_INTERVAL_MS) {
@@ -554,7 +583,18 @@ class ChunkDownloadManager private constructor(
                 error("TDLib local file missing at completion")
             }
 
-            val outputName = targetFileNameOverride ?: initialItem.fileName
+            when (val headerCheck = MediaSecurityValidator.verifyFileHeader(sourceFile)) {
+                is HeaderCheckResult.Valid -> Unit
+                is HeaderCheckResult.Blocked -> {
+                    manager.sendRequest(TdApi.DeleteFile(finalFile.id))
+                    metaFile.delete()
+                    error("Blocked Unsafe File: ${headerCheck.reason}")
+                }
+            }
+
+            val outputName = MediaSecurityValidator.sanitizeFileName(
+                targetFileNameOverride ?: initialItem.fileName
+            )
             val publishedLocation = publishToDownloads(sourceFile, initialItem, outputName)
             metaFile.delete()
             manager.sendRequest(TdApi.DeleteFile(finalFile.id))

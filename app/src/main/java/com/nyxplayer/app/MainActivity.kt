@@ -251,7 +251,8 @@ class MainActivity : ComponentActivity() {
                                         app.saveAndConnect(newCredentials)
                                     }
                                 },
-                                onClearCredentials = {}
+                                onClearCredentials = {},
+                                detectedSenderIds = app.tdlibManager.detectedSenderIds
                             )
                         }
 
@@ -309,7 +310,8 @@ class MainActivity : ComponentActivity() {
                                         isEditingSettings = false
                                         isShowingSettings = false
                                     }
-                                }
+                                },
+                                detectedSenderIds = app.tdlibManager.detectedSenderIds
                             )
                         }
 

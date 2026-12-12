@@ -1,5 +1,7 @@
 package com.nyxplayer.app.ui
 
+import android.app.Activity
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -23,12 +25,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -50,6 +54,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -73,6 +80,8 @@ import com.nyxplayer.app.data.UserCredentials
 import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.ui.theme.NyxColors
 import com.nyxplayer.app.ui.theme.NyxTextStyles
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.first
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,8 +92,18 @@ fun SetupScreen(
     onBack: () -> Unit,
     onSaveAndConnect: (UserCredentials) -> Unit,
     onClearCredentials: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    detectedSenderIds: SharedFlow<Long>? = null
 ) {
+    val context = LocalContext.current
+    DisposableEffect(context) {
+        val window = (context as? Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     var apiIdText by rememberSaveable(initialCredentials) {
         mutableStateOf(initialCredentials?.apiId?.toString().orEmpty())
     }
@@ -102,12 +121,31 @@ fun SetupScreen(
                 .orEmpty()
         )
     }
+    var secondaryUserIdsText by rememberSaveable(initialCredentials) {
+        mutableStateOf(
+            initialCredentials?.secondaryAllowedUserIds
+                ?.filter { it > 0L }
+                ?.joinToString(", ")
+                .orEmpty()
+        )
+    }
     var showBotToken by rememberSaveable { mutableStateOf(false) }
     var lockBotExpanded by rememberSaveable {
         mutableStateOf((initialCredentials?.allowedUserId ?: 0L) != 0L)
     }
+    var isDetectingUserId by remember { mutableStateOf(false) }
     var showShareSheet by rememberSaveable { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isDetectingUserId, detectedSenderIds) {
+        if (isDetectingUserId && detectedSenderIds != null) {
+            val capturedId = detectedSenderIds.first { it > 0L }
+            allowedUserIdText = capturedId.toString()
+            isDetectingUserId = false
+            lockBotExpanded = true
+            validationError = null
+        }
+    }
 
     val isConnecting = connectionState is ConnectionState.Connecting
 
@@ -282,11 +320,15 @@ fun SetupScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Collapsible Optional Lock Bot Section
+                    // Security Lock: Allowed Telegram User ID + One-Tap Auto-Detect
+                    val activeLockId = allowedUserIdText.trim().toLongOrNull()?.takeIf { it > 0L }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = NyxColors.SurfaceContainerHigh,
-                        border = BorderStroke(1.dp, NyxColors.OutlineVariant),
+                        color = Color(0xFF14161F),
+                        border = BorderStroke(
+                            1.dp,
+                            if (activeLockId != null) Color(0xFF10B981).copy(alpha = 0.55f) else Color(0xFF242838)
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column {
@@ -300,19 +342,31 @@ fun SetupScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Lock,
                                         contentDescription = null,
-                                        tint = NyxColors.CobaltSoft,
+                                        tint = if (activeLockId != null) Color(0xFF10B981) else NyxColors.CobaltSoft,
                                         modifier = Modifier.size(18.dp)
                                     )
-                                    Text(
-                                        text = "Optional • Lock Bot to Your User ID",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = NyxColors.TextPrimary
-                                    )
+                                    Column {
+                                        Text(
+                                            text = "Allowed Telegram User ID (Security Lock)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = NyxColors.TextPrimary
+                                        )
+                                        if (activeLockId != null) {
+                                            Text(
+                                                text = "Locked to ID: $activeLockId",
+                                                style = NyxTextStyles.TabularMono.copy(
+                                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                                    color = Color(0xFF10B981)
+                                                )
+                                            )
+                                        }
+                                    }
                                 }
                                 Icon(
                                     imageVector = if (lockBotExpanded) {
@@ -332,25 +386,110 @@ fun SetupScreen(
                                         end = 12.dp,
                                         bottom = 12.dp
                                     ),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedTextField(
+                                            value = allowedUserIdText,
+                                            onValueChange = {
+                                                allowedUserIdText = it.filter { ch -> ch.isDigit() }
+                                                validationError = null
+                                            },
+                                            label = { Text("Allowed Telegram User ID") },
+                                            placeholder = { Text("Numeric User ID") },
+                                            textStyle = NyxTextStyles.TabularMono,
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = textFieldColors,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (connectionState is ConnectionState.Connected && detectedSenderIds != null) {
+                                                    isDetectingUserId = !isDetectingUserId
+                                                    validationError = null
+                                                } else {
+                                                    validationError = "Connect your bot first, then tap Detect from Bot."
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isDetectingUserId) Color(0xFF00E5FF) else Color(0xFF242838)
+                                            ),
+                                            modifier = Modifier.height(54.dp)
+                                        ) {
+                                            if (isDetectingUserId) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = Color(0xFF00E5FF)
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Default.Sensors,
+                                                    contentDescription = "Detect from Bot",
+                                                    tint = Color(0xFF00E5FF),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (isDetectingUserId) "Listening" else "Detect",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF00E5FF)
+                                            )
+                                        }
+                                    }
+
+                                    if (isDetectingUserId) {
+                                        Text(
+                                            text = "Send \"hi\" or /start to your bot in Telegram now to capture your User ID automatically.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF00E5FF)
+                                        )
+                                    } else if (activeLockId != null) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.CheckCircle,
+                                                contentDescription = null,
+                                                tint = Color(0xFF10B981),
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "Locked to ID: $activeLockId",
+                                                style = NyxTextStyles.TabularMono.copy(
+                                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                                    color = Color(0xFF10B981)
+                                                )
+                                            )
+                                        }
+                                    }
+
                                     OutlinedTextField(
-                                        value = allowedUserIdText,
-                                        onValueChange = {
-                                            allowedUserIdText = it.filter { ch -> ch.isDigit() }
-                                            validationError = null
+                                        value = secondaryUserIdsText,
+                                        onValueChange = { raw ->
+                                            secondaryUserIdsText = raw.filter { it.isDigit() || it == ',' || it == ' ' }
                                         },
-                                        label = { Text("Your Telegram User ID") },
-                                        placeholder = { Text("Leave blank to allow any sender") },
+                                        label = { Text("Secondary User IDs (Optional)") },
+                                        placeholder = { Text("e.g. 123456789, 987654321") },
                                         textStyle = NyxTextStyles.TabularMono,
                                         singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         shape = RoundedCornerShape(10.dp),
                                         colors = textFieldColors,
                                         modifier = Modifier.fillMaxWidth()
                                     )
+
                                     Text(
-                                        text = "Message @userinfobot on Telegram to get your numeric Id. Messages from any other user will be ignored.",
+                                        text = "Only files forwarded by this Telegram User ID are accepted. Get yours from @userinfobot or tap Detect.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = NyxColors.TextSecondary
                                     )
@@ -457,12 +596,18 @@ fun SetupScreen(
                             }
                             else -> {
                                 validationError = null
+                                val parsedSecondaryIds = secondaryUserIdsText
+                                    .split(',')
+                                    .mapNotNull { it.trim().toLongOrNull() }
+                                    .filter { it > 0L }
+                                    .toSet()
                                 onSaveAndConnect(
                                     UserCredentials(
                                         apiId = parsedApiId,
                                         apiHash = trimmedHash,
                                         botToken = trimmedToken,
-                                        allowedUserId = parsedAllowedId
+                                        allowedUserId = parsedAllowedId,
+                                        secondaryAllowedUserIds = parsedSecondaryIds
                                     )
                                 )
                             }

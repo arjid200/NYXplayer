@@ -63,9 +63,9 @@ object ApkSharer {
             
             1. Get your own api_id and api_hash at https://my.telegram.org (API development tools).
             2. Create your own private bot in @BotFather (/newbot) and tap Start in your new bot's chat.
-            3. Paste all 3 keys once into NyxPlayer's Setup screen (zero shared keys, isolated speeds, no phone number login in the app).
+            3. Paste all 3 keys into NyxPlayer's Setup screen (zero shared keys, isolated speeds, no phone number login in the app), and lock your bot with your numeric User ID from @userinfobot (or tap Detect in NyxPlayer).
             
-            Forward any video or document to your bot to stream or download at full speed!
+            Forward any video to your bot to stream or download at full speed!
         """.trimIndent()
     }
 }

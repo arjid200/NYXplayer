@@ -60,6 +60,35 @@ class TdlibManagerTest {
 
         assertNull(TdlibManager.extractForwardedMedia(message, allowedUserId = 555L))
         assertNotNull(TdlibManager.extractForwardedMedia(message, allowedUserId = 999L))
+        assertNotNull(
+            TdlibManager.extractForwardedMedia(
+                message = message,
+                allowedUserId = 555L,
+                secondaryAllowedUserIds = setOf(999L)
+            )
+        )
+    }
+
+    @Test
+    fun extractForwardedMedia_blocksDangerousDocumentExtensions() {
+        val apkMessage = TdApi.Message().apply {
+            id = 104L
+            chatId = 202L
+            date = 1_700_000_002
+            senderId = TdApi.MessageSenderUser(555L)
+            content = TdApi.MessageDocument().apply {
+                document = TdApi.Document().apply {
+                    fileName = "payload.apk"
+                    mimeType = "application/vnd.android.package-archive"
+                    document = TdApi.File().apply {
+                        id = 89
+                        size = 4_096L
+                    }
+                }
+            }
+        }
+
+        assertNull(TdlibManager.extractForwardedMedia(apkMessage, allowedUserId = 555L))
     }
 
     @Test

@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import com.nyxplayer.app.security.MediaSecurityValidator
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -457,7 +458,7 @@ class LocalLibraryManager(context: Context) {
 
     companion object {
         private const val MAX_SAF_SCAN_DEPTH = 4
-        private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "flv", "wmv")
+        private val VIDEO_EXTENSIONS = MediaSecurityValidator.ALLOWED_VIDEO_EXTENSIONS
         private val OS_DUP_SUFFIX = Regex("""(?i)(?:\s*\(\d+\)|_copy(?:\s*\(\d+\))?)+$""")
 
         private fun isVideoOrMediaFile(name: String, mime: String): Boolean {
@@ -526,7 +527,7 @@ class LocalLibraryManager(context: Context) {
         }
 
         internal fun preserveExtension(originalName: String, requestedName: String): String {
-            val trimmed = requestedName.trim()
+            val trimmed = MediaSecurityValidator.sanitizeFileName(requestedName)
             if (trimmed.isBlank()) return ""
             val origDot = originalName.lastIndexOf('.')
             if (origDot <= 0) return trimmed

@@ -7,6 +7,8 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import com.nyxplayer.app.download.ChunkDownloadManager
+import com.nyxplayer.app.security.HeaderCheckResult
+import com.nyxplayer.app.security.MediaSecurityValidator
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.tdlib.TdException
 import com.nyxplayer.app.tdlib.TdlibManager
@@ -71,9 +73,14 @@ class TdlibStreamingDataSource(
     private var randomAccessFile: RandomAccessFile? = null
     private var openedFilePath: String? = null
     private var updatesJob: Job? = null
+    private var headerVerified = false
 
     override fun open(dataSpec: DataSpec): Long {
+        if (!MediaSecurityValidator.isAllowedVideoMetadata(item.fileName, item.mimeType)) {
+            throw IOException("Blocked Unsafe File: Unsupported or dangerous file type")
+        }
         closed = false
+        headerVerified = false
         openedUri = dataSpec.uri
         currentOffset = dataSpec.position
         bytesRemaining = computeBytesRemaining(
@@ -166,6 +173,18 @@ class TdlibStreamingDataSource(
             if (local != null && local.path.isNotBlank()) {
                 val available = availableBytesAt(local, currentOffset, item.fileSize)
                 if (available > 0L) {
+                    if (!headerVerified && currentOffset == 0L && (available >= 64L || local.isDownloadingCompleted)) {
+                        when (val check = MediaSecurityValidator.verifyFileHeader(File(local.path))) {
+                            is HeaderCheckResult.Valid -> headerVerified = true
+                            is HeaderCheckResult.Blocked -> {
+                                CoroutineScope(Dispatchers.IO).launch {
+                                    tdlibManager.sendRequest(TdApi.DeleteFile(currentFileId))
+                                }
+                                close()
+                                throw IOException("Blocked Unsafe File: ${check.reason}")
+                            }
+                        }
+                    }
                     val raf = ensureRandomAccessFile(local.path)
                     val toRead = min(min(length.toLong(), bytesRemaining), available).toInt()
                     if (toRead > 0) {

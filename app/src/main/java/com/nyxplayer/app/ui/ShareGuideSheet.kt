@@ -165,8 +165,8 @@ fun ShareGuideSheet(
                     )
                     GuideStepRow(
                         stepNumber = "3",
-                        title = "Paste All 3 Keys Once",
-                        description = "Enter them on NyxPlayer's Setup screen — zero shared keys, isolated speeds, and no phone number login."
+                        title = "Paste Keys & Lock with @userinfobot",
+                        description = "Enter your keys on NyxPlayer's Setup screen and paste your numeric ID from @userinfobot (or tap Detect) so only your account can send files."
                     )
                 }
             }

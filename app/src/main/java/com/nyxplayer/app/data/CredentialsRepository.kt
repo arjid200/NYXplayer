@@ -33,8 +33,18 @@ data class UserCredentials(
     val apiId: Int,
     val apiHash: String,
     val botToken: String,
-    val allowedUserId: Long = 0L
-)
+    val allowedUserId: Long = 0L,
+    val secondaryAllowedUserIds: Set<Long> = emptySet()
+) {
+    val isLockedToUser: Boolean
+        get() = allowedUserId > 0L || secondaryAllowedUserIds.isNotEmpty()
+
+    fun isUserAuthorized(senderUserId: Long): Boolean {
+        if (!isLockedToUser) return true
+        if (senderUserId <= 0L) return false
+        return senderUserId == allowedUserId || senderUserId in secondaryAllowedUserIds
+    }
+}
 
 sealed interface CredentialsLoadState {
     data object Loading : CredentialsLoadState
@@ -162,6 +172,10 @@ class CredentialsRepository(context: Context) {
                 setProperty("apiHash", credentials.apiHash)
                 setProperty("botToken", credentials.botToken)
                 setProperty("allowedUserId", credentials.allowedUserId.toString())
+                setProperty(
+                    "secondaryAllowedUserIds",
+                    credentials.secondaryAllowedUserIds.filter { it > 0L }.joinToString(",")
+                )
             }
             return StringWriter().use { writer ->
                 props.store(writer, null)
@@ -178,6 +192,12 @@ class CredentialsRepository(context: Context) {
                 val apiHash = props.getProperty("apiHash").orEmpty()
                 val botToken = props.getProperty("botToken").orEmpty()
                 val allowedUserId = props.getProperty("allowedUserId")?.toLongOrNull() ?: 0L
+                val secondaryIds = props.getProperty("secondaryAllowedUserIds")
+                    ?.split(',')
+                    ?.mapNotNull { it.trim().toLongOrNull() }
+                    ?.filter { it > 0L }
+                    ?.toSet()
+                    ?: emptySet()
                 if (apiId <= 0 || apiHash.isBlank() || botToken.isBlank()) {
                     null
                 } else {
@@ -185,7 +205,8 @@ class CredentialsRepository(context: Context) {
                         apiId = apiId,
                         apiHash = apiHash,
                         botToken = botToken,
-                        allowedUserId = allowedUserId
+                        allowedUserId = allowedUserId,
+                        secondaryAllowedUserIds = secondaryIds
                     )
                 }
             } catch (_: Exception) {

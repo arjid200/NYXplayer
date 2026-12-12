@@ -7,6 +7,7 @@ import com.nyxplayer.app.BuildConfig
 import com.nyxplayer.app.data.UserCredentials
 import com.nyxplayer.app.media.PosterPairingEngine
 import com.nyxplayer.app.media.PosterPhoto
+import com.nyxplayer.app.security.MediaSecurityValidator
 import java.util.Collections
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -73,6 +74,9 @@ class TdlibManager(context: Context) {
 
     private val _fileUpdates = MutableSharedFlow<TdApi.File>(extraBufferCapacity = 256)
     val fileUpdates: SharedFlow<TdApi.File> = _fileUpdates.asSharedFlow()
+
+    private val _detectedSenderIds = MutableSharedFlow<Long>(extraBufferCapacity = 32)
+    val detectedSenderIds: SharedFlow<Long> = _detectedSenderIds.asSharedFlow()
 
     @Volatile
     private var client: Client? = null
@@ -172,7 +176,8 @@ class TdlibManager(context: Context) {
     suspend fun refreshFileReference(chatId: Long, messageId: Long): Int? {
         val message = sendRequest(TdApi.GetMessage(chatId, messageId)).getOrNull() ?: return null
         val allowedUserId = activeCredentials?.allowedUserId ?: 0L
-        val refreshed = extractForwardedMedia(message, allowedUserId) ?: return null
+        val secondaryIds = activeCredentials?.secondaryAllowedUserIds ?: emptySet()
+        val refreshed = extractForwardedMedia(message, allowedUserId, secondaryIds) ?: return null
         _mediaItems.update { current ->
             mergeMediaItems(current, listOf(refreshed))
         }
@@ -185,6 +190,7 @@ class TdlibManager(context: Context) {
             val collected = mutableListOf<ForwardedMediaItem>()
             val collectedPhotos = mutableListOf<PosterPhoto>()
             val allowedUserId = activeCredentials?.allowedUserId ?: credentials.allowedUserId
+            val secondaryIds = activeCredentials?.secondaryAllowedUserIds ?: credentials.secondaryAllowedUserIds
 
             for (chatId in chats.chatIds) {
                 val chat = sendRequest(TdApi.GetChat(chatId)).getOrNull() ?: continue
@@ -195,8 +201,8 @@ class TdlibManager(context: Context) {
                 ).getOrNull() ?: continue
 
                 for (message in history.messages) {
-                    extractForwardedPhoto(message, allowedUserId)?.let { collectedPhotos.add(it) }
-                    extractForwardedMedia(message, allowedUserId)?.let { collected.add(it) }
+                    extractForwardedPhoto(message, allowedUserId, secondaryIds)?.let { collectedPhotos.add(it) }
+                    extractForwardedMedia(message, allowedUserId, secondaryIds)?.let { collected.add(it) }
                 }
             }
 
@@ -288,8 +294,18 @@ class TdlibManager(context: Context) {
             }
 
             is TdApi.UpdateNewMessage -> {
+                val senderUserId = (obj.message.senderId as? TdApi.MessageSenderUser)?.userId ?: 0L
+                if (senderUserId > 0L) {
+                    _detectedSenderIds.tryEmit(senderUserId)
+                }
+
                 val allowedUserId = activeCredentials?.allowedUserId ?: credentials.allowedUserId
-                val photo = extractForwardedPhoto(obj.message, allowedUserId)
+                val secondaryIds = activeCredentials?.secondaryAllowedUserIds ?: credentials.secondaryAllowedUserIds
+                if (!isSenderAuthorized(senderUserId, allowedUserId, secondaryIds)) {
+                    return
+                }
+
+                val photo = extractForwardedPhoto(obj.message, allowedUserId, secondaryIds)
                 if (photo != null) {
                     synchronized(photoLock) {
                         photosByKey["${photo.chatId}_${photo.messageId}"] = photo
@@ -305,7 +321,7 @@ class TdlibManager(context: Context) {
                     return
                 }
 
-                val mediaItem = extractForwardedMedia(obj.message, allowedUserId) ?: return
+                val mediaItem = extractForwardedMedia(obj.message, allowedUserId, secondaryIds) ?: return
                 if (mediaItem.thumbnailFileId != null && mediaItem.thumbnailPath == null) {
                     requestArtworkDownloadIfNeeded(mediaItem.thumbnailFileId)
                 }
@@ -467,12 +483,24 @@ class TdlibManager(context: Context) {
             )
         }
 
+        internal fun isSenderAuthorized(
+            senderUserId: Long,
+            allowedUserId: Long,
+            secondaryAllowedUserIds: Set<Long> = emptySet()
+        ): Boolean {
+            val isLocked = allowedUserId > 0L || secondaryAllowedUserIds.isNotEmpty()
+            if (!isLocked) return true
+            if (senderUserId <= 0L) return false
+            return senderUserId == allowedUserId || senderUserId in secondaryAllowedUserIds
+        }
+
         internal fun extractForwardedMedia(
             message: TdApi.Message,
-            allowedUserId: Long
+            allowedUserId: Long,
+            secondaryAllowedUserIds: Set<Long> = emptySet()
         ): ForwardedMediaItem? {
             val senderUserId = (message.senderId as? TdApi.MessageSenderUser)?.userId ?: 0L
-            if (allowedUserId != 0L && senderUserId != allowedUserId) {
+            if (!isSenderAuthorized(senderUserId, allowedUserId, secondaryAllowedUserIds)) {
                 return null
             }
 
@@ -480,6 +508,11 @@ class TdlibManager(context: Context) {
                 is TdApi.MessageVideo -> {
                     val video = content.video
                     val file = video.video
+                    val rawName = video.fileName.ifBlank { "video_${message.id}.mp4" }
+                    val rawMime = video.mimeType.ifBlank { "video/mp4" }
+                    if (!MediaSecurityValidator.isAllowedVideoMetadata(rawName, rawMime)) {
+                        return null
+                    }
                     val thumbFile = video.thumbnail?.file
                     val thumbPath = thumbFile?.local
                         ?.takeIf { it.isDownloadingCompleted && it.path.isNotBlank() }
@@ -488,9 +521,9 @@ class TdlibManager(context: Context) {
                         chatId = message.chatId,
                         messageId = message.id,
                         fileId = file.id,
-                        fileName = video.fileName.ifBlank { "video_${message.id}.mp4" },
+                        fileName = MediaSecurityValidator.sanitizeFileName(rawName),
                         fileSize = file.size,
-                        mimeType = video.mimeType.ifBlank { "video/mp4" },
+                        mimeType = rawMime,
                         senderUserId = senderUserId,
                         receivedAtEpochSec = message.date,
                         thumbnailFileId = thumbFile?.id,
@@ -503,6 +536,11 @@ class TdlibManager(context: Context) {
                 is TdApi.MessageDocument -> {
                     val document = content.document
                     val file = document.document
+                    val rawName = document.fileName.ifBlank { "document_${message.id}" }
+                    val rawMime = document.mimeType.ifBlank { "application/octet-stream" }
+                    if (!MediaSecurityValidator.isAllowedVideoMetadata(rawName, rawMime)) {
+                        return null
+                    }
                     val thumbFile = document.thumbnail?.file
                     val thumbPath = thumbFile?.local
                         ?.takeIf { it.isDownloadingCompleted && it.path.isNotBlank() }
@@ -511,9 +549,9 @@ class TdlibManager(context: Context) {
                         chatId = message.chatId,
                         messageId = message.id,
                         fileId = file.id,
-                        fileName = document.fileName.ifBlank { "document_${message.id}" },
+                        fileName = MediaSecurityValidator.sanitizeFileName(rawName),
                         fileSize = file.size,
-                        mimeType = document.mimeType.ifBlank { "application/octet-stream" },
+                        mimeType = rawMime,
                         senderUserId = senderUserId,
                         receivedAtEpochSec = message.date,
                         thumbnailFileId = thumbFile?.id,
@@ -529,10 +567,11 @@ class TdlibManager(context: Context) {
 
         internal fun extractForwardedPhoto(
             message: TdApi.Message,
-            allowedUserId: Long
+            allowedUserId: Long,
+            secondaryAllowedUserIds: Set<Long> = emptySet()
         ): PosterPhoto? {
             val senderUserId = (message.senderId as? TdApi.MessageSenderUser)?.userId ?: 0L
-            if (allowedUserId != 0L && senderUserId != allowedUserId) {
+            if (!isSenderAuthorized(senderUserId, allowedUserId, secondaryAllowedUserIds)) {
                 return null
             }
             val content = message.content as? TdApi.MessagePhoto ?: return null
