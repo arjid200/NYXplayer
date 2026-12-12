@@ -1,6 +1,19 @@
 package com.nyxplayer.app.ui
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,6 +21,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -19,12 +33,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -35,8 +51,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,9 +64,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,9 +84,11 @@ import com.nyxplayer.app.media.EpisodeItem
 import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.media.MediaLibraryEntry
 import com.nyxplayer.app.media.MovieEntry
+import com.nyxplayer.app.media.SeasonGroup
 import com.nyxplayer.app.media.SeriesFolder
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.ui.theme.NyxTextStyles
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
@@ -632,7 +649,8 @@ private fun SeriesDetailsContent(
     onPlay: (ForwardedMediaItem) -> Unit
 ) {
     var selectedSeasonIndex by remember(folder.seriesTitle) { mutableIntStateOf(0) }
-    var dropdownExpanded by remember { mutableStateOf(false) }
+    val seasonListState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
 
     val seasonSummary = listOf(
         if (folder.seasons.size == 1) "1 Season" else "${folder.seasons.size} Seasons",
@@ -762,134 +780,243 @@ private fun SeriesDetailsContent(
             }
         }
 
-        val selectedSeason = folder.seasons.getOrNull(selectedSeasonIndex)
+        val selectedSeason = folder.seasons.getOrNull(selectedSeasonIndex.coerceIn(0, (folder.seasons.size - 1).coerceAtLeast(0)))
 
-        // Netflix-style Season Selector Dropdown + One-Tap Download Season button
+        // Horizontal Selectable Season List
+        if (folder.seasons.isNotEmpty()) {
+            LazyRow(
+                state = seasonListState,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp)
+            ) {
+                itemsIndexed(
+                    items = folder.seasons,
+                    key = { _, season -> season.seasonNumber }
+                ) { idx, season ->
+                    val isSelected = idx == selectedSeasonIndex
+                    SeasonPillCard(
+                        season = season,
+                        isSelected = isSelected,
+                        onClick = {
+                            selectedSeasonIndex = idx
+                            coroutineScope.launch {
+                                val targetIdx = (idx - 1).coerceAtLeast(0)
+                                seasonListState.animateScrollToItem(targetIdx)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        // One-Tap Download Season button + Animated 120 FPS Episode List
         if (selectedSeason != null) {
             val remainingInSeason = selectedSeason.episodes
                 .map { it.item }
                 .filter { downloads[it.itemKey]?.status !is DownloadStatus.Completed }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box {
-                    Surface(
-                        onClick = { dropdownExpanded = true },
-                        shape = RoundedCornerShape(10.dp),
-                        color = CinemaCardBg,
-                        border = BorderStroke(1.dp, CinemaHairline)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "Season ${selectedSeason.seasonNumber}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = CinemaTextPrimary
-                            )
-                            Icon(
-                                imageVector = Icons.Default.ArrowDropDown,
-                                contentDescription = "Select Season",
-                                tint = CinemaCyan
-                            )
-                        }
-                    }
-
-                    DropdownMenu(
-                        expanded = dropdownExpanded,
-                        onDismissRequest = { dropdownExpanded = false },
-                        containerColor = CinemaCardBg
-                    ) {
-                        folder.seasons.forEachIndexed { idx, season ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Season ${season.seasonNumber} (${season.episodes.size} eps)",
-                                        color = if (idx == selectedSeasonIndex) CinemaCyan else CinemaTextPrimary
-                                    )
-                                },
-                                onClick = {
-                                    selectedSeasonIndex = idx
-                                    dropdownExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                if (remainingInSeason.isEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = CinemaEmerald.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, CinemaEmerald.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = CinemaEmerald,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Season Downloaded ✓",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = CinemaEmerald,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                } else {
-                    val seasonBytes = remainingInSeason.sumOf { it.fileSize }
-                    Button(
-                        onClick = { onEnqueueBatch(remainingInSeason) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CinemaViolet,
-                            contentColor = Color.White
-                        ),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(42.dp)
+            if (remainingInSeason.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = CinemaEmerald.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, CinemaEmerald.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Download,
+                            imageVector = Icons.Default.CheckCircle,
                             contentDescription = null,
+                            tint = CinemaEmerald,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Download S${selectedSeason.seasonNumber} (${remainingInSeason.size} • ${formatFileSize(seasonBytes)})",
+                            text = "Season ${selectedSeason.seasonNumber} Downloaded ✓",
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = CinemaEmerald,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
+            } else {
+                val seasonBytes = remainingInSeason.sumOf { it.fileSize }
+                Button(
+                    onClick = { onEnqueueBatch(remainingInSeason) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CinemaViolet,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Download Season ${selectedSeason.seasonNumber} (${remainingInSeason.size} Eps • ${formatFileSize(seasonBytes)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
-            selectedSeason.episodes.forEach { ep ->
-                DetailsEpisodeCard(
-                    episode = ep,
-                    taskState = downloads[ep.item.itemKey],
-                    onStartOrResume = { onStartOrResume(ep.item) },
-                    onPause = { onPause(ep.item.itemKey) },
-                    onPlay = { onPlay(ep.item) }
-                )
+            AnimatedContent(
+                targetState = selectedSeason,
+                contentKey = { it.seasonNumber },
+                transitionSpec = {
+                    val forward = targetState.seasonNumber >= initialState.seasonNumber
+                    val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                        durationMillis = 220,
+                        easing = FastOutSlowInEasing
+                    )
+                    val fadeInSpec = tween<Float>(durationMillis = 200, easing = FastOutSlowInEasing)
+                    val fadeOutSpec = tween<Float>(durationMillis = 160, easing = FastOutSlowInEasing)
+
+                    val enter = slideInHorizontally(animationSpec = slideSpec) { width ->
+                        if (forward) width / 3 else -width / 3
+                    } + fadeIn(animationSpec = fadeInSpec)
+                    val exit = slideOutHorizontally(animationSpec = slideSpec) { width ->
+                        if (forward) -width / 3 else width / 3
+                    } + fadeOut(animationSpec = fadeOutSpec)
+
+                    (enter togetherWith exit).using(
+                        SizeTransform(
+                            clip = false,
+                            sizeAnimationSpec = { _, _ ->
+                                tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                            }
+                        )
+                    )
+                },
+                label = "seasonEpisodeTransition"
+            ) { seasonState ->
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    seasonState.episodes.forEach { ep ->
+                        key(ep.item.messageId) {
+                            DetailsEpisodeCard(
+                                episode = ep,
+                                taskState = downloads[ep.item.itemKey],
+                                onStartOrResume = { onStartOrResume(ep.item) },
+                                onPause = { onPause(ep.item.itemKey) },
+                                onPlay = { onPlay(ep.item) }
+                            )
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun SeasonPillCard(
+    season: SeasonGroup,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    val springSpecColor = spring<Color>(
+        stiffness = Spring.StiffnessMediumLow,
+        dampingRatio = Spring.DampingRatioNoBouncy
+    )
+    val springSpecDp = spring<androidx.compose.ui.unit.Dp>(
+        stiffness = Spring.StiffnessMediumLow,
+        dampingRatio = Spring.DampingRatioNoBouncy
+    )
+
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) CinemaCardBg else CinemaCardBg.copy(alpha = 0.65f),
+        animationSpec = springSpecColor,
+        label = "seasonContainerColor"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (isSelected) CinemaTextPrimary else CinemaTextMuted,
+        animationSpec = springSpecColor,
+        label = "seasonTextColor"
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (isSelected) 1.5.dp else 1.dp,
+        animationSpec = springSpecDp,
+        label = "seasonBorderWidth"
+    )
+    val indicatorWidth by animateDpAsState(
+        targetValue = if (isSelected) 36.dp else 0.dp,
+        animationSpec = springSpecDp,
+        label = "seasonIndicatorWidth"
+    )
+
+    val borderBrush = remember(isSelected) {
+        if (isSelected) {
+            Brush.horizontalGradient(listOf(CinemaViolet, CinemaCyan))
+        } else {
+            Brush.horizontalGradient(listOf(CinemaHairline, CinemaHairline))
+        }
+    }
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(borderWidth, borderBrush)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Season ${season.seasonNumber}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = textColor,
+                    maxLines = 1
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (isSelected) CinemaCyan.copy(alpha = 0.16f) else CinemaObsidian.copy(alpha = 0.6f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isSelected) CinemaCyan.copy(alpha = 0.45f) else CinemaHairline
+                    )
+                ) {
+                    Text(
+                        text = "${season.episodes.size} Eps",
+                        style = NyxTextStyles.TabularMono.copy(
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isSelected) CinemaCyan else CinemaTextMuted
+                        ),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(indicatorWidth)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (isSelected) CinemaCyan else Color.Transparent)
+            )
         }
     }
 }
@@ -1024,40 +1151,13 @@ private fun DetailsEpisodeCard(
                 status is DownloadStatus.Paused ||
                 status is DownloadStatus.FloodWait
             ) {
-                val progress = taskState?.progress ?: 0f
-                val eta = if (status is DownloadStatus.Paused) {
-                    "Paused"
-                } else {
-                    EtaFormatter.formatEta(item.fileSize, downloaded, speed)
-                }
-                LinearProgressIndicator(
-                    progress = { progress },
-                    color = CinemaCyan,
-                    trackColor = CinemaHairline,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(50))
+                EpisodeProgressSection(
+                    totalSizeBytes = item.fileSize,
+                    status = status,
+                    downloadedBytes = downloaded,
+                    speedBytesPerSec = speed,
+                    progress = taskState?.progress ?: 0f
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = String.format(Locale.US, "%.1f MB/s", speed / (1024.0 * 1024.0)),
-                        style = NyxTextStyles.TabularMono.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            color = CinemaCyan
-                        )
-                    )
-                    Text(
-                        text = eta,
-                        style = NyxTextStyles.TabularMono.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            color = CinemaTextMuted
-                        )
-                    )
-                }
             }
 
             Row(
@@ -1106,6 +1206,54 @@ private fun DetailsEpisodeCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeProgressSection(
+    totalSizeBytes: Long,
+    status: DownloadStatus,
+    downloadedBytes: Long,
+    speedBytesPerSec: Long,
+    progress: Float
+) {
+    val eta = if (status is DownloadStatus.Paused) {
+        "Paused"
+    } else {
+        EtaFormatter.formatEta(totalSizeBytes, downloadedBytes, speedBytesPerSec)
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        LinearProgressIndicator(
+            progress = { progress },
+            color = CinemaCyan,
+            trackColor = CinemaHairline,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(5.dp)
+                .clip(RoundedCornerShape(50))
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = String.format(Locale.US, "%.1f MB/s", speedBytesPerSec / (1024.0 * 1024.0)),
+                style = NyxTextStyles.TabularMono.copy(
+                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                    color = CinemaCyan
+                )
+            )
+            Text(
+                text = eta,
+                style = NyxTextStyles.TabularMono.copy(
+                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                    color = CinemaTextMuted
+                )
+            )
         }
     }
 }
