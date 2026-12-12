@@ -22,6 +22,10 @@ class TdlibManagerTest {
                     video = TdApi.File().apply {
                         id = 77
                         size = 10_485_760L
+                        remote = TdApi.RemoteFile().apply {
+                            id = "remote_video_abc"
+                            uniqueId = "unique_video_xyz"
+                        }
                     }
                 }
             }
@@ -37,6 +41,8 @@ class TdlibManagerTest {
         assertEquals(10_485_760L, item.fileSize)
         assertEquals("video/x-matroska", item.mimeType)
         assertEquals(555L, item.senderUserId)
+        assertEquals("remote_video_abc", item.remoteFileId)
+        assertEquals("unique_video_xyz", item.uniqueFileId)
     }
 
     @Test

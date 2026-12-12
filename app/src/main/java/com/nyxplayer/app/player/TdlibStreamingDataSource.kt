@@ -126,6 +126,10 @@ class TdlibStreamingDataSource(
         }
 
         val initialFile = runBlocking(Dispatchers.IO) {
+            val resolvedFid = tdlibManager.resolveActiveFileId(item)
+            if (resolvedFid > 0) {
+                currentFileId = resolvedFid
+            }
             triggerDownloadWithRefresh(dataSpec.position)
         }
         latestLocalFile = initialFile.local
@@ -149,10 +153,12 @@ class TdlibStreamingDataSource(
         val error = firstAttempt.exceptionOrNull()
         if (error is TdException &&
             error.code == 400 &&
-            error.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true)
+            (error.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true) ||
+                error.message.contains("File not found", ignoreCase = true))
         ) {
             val refreshedId = tdlibManager.refreshFileReference(item.chatId, item.messageId)
-            if (refreshedId != null) {
+                ?: tdlibManager.resolveActiveFileId(item)
+            if (refreshedId > 0) {
                 currentFileId = refreshedId
                 val retry = tdlibManager.sendRequest(
                     TdApi.DownloadFile(currentFileId, STREAM_PRIORITY, offset, 0L, false)

@@ -456,6 +456,10 @@ class ChunkDownloadManager private constructor(
         }
 
         try {
+            val resolvedFid = manager.resolveActiveFileId(initialItem)
+            if (resolvedFid > 0) {
+                currentFileId.set(resolvedFid)
+            }
             var completedFile: TdApi.File? = null
             var earlyHeaderVerified = false
 
@@ -478,12 +482,13 @@ class ChunkDownloadManager private constructor(
                                 continue
                             }
                             throwable.code == 400 &&
-                                throwable.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true) -> {
+                                (throwable.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true) ||
+                                    throwable.message.contains("File not found", ignoreCase = true)) -> {
                                 val refreshed = manager.refreshFileReference(
                                     initialItem.chatId,
                                     initialItem.messageId
-                                )
-                                if (refreshed != null) {
+                                ) ?: manager.resolveActiveFileId(initialItem)
+                                if (refreshed > 0) {
                                     currentFileId.set(refreshed)
                                     continue
                                 }
@@ -633,13 +638,14 @@ class ChunkDownloadManager private constructor(
                                         nextWindowOffset.updateAndGet { cur -> min(cur, window.offset) }
                                     } else if (err is TdException &&
                                         err.code == 400 &&
-                                        err.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true)
+                                        (err.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true) ||
+                                            err.message.contains("File not found", ignoreCase = true))
                                     ) {
                                         val refreshed = manager.refreshFileReference(
                                             initialItem.chatId,
                                             initialItem.messageId
-                                        )
-                                        if (refreshed != null) {
+                                        ) ?: manager.resolveActiveFileId(initialItem)
+                                        if (refreshed > 0) {
                                             currentFileId.set(refreshed)
                                         }
                                         inFlightWindows.remove(window.offset)

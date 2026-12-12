@@ -60,7 +60,9 @@ data class ForwardedMediaItem(
     val extractedFramePath: String? = null,
     val mediaAlbumId: Long = 0L,
     val caption: String = "",
-    val localSavedUri: String? = null
+    val localSavedUri: String? = null,
+    val remoteFileId: String = "",
+    val uniqueFileId: String = ""
 ) {
     val itemKey: String get() = "${chatId}_${messageId}"
 }
@@ -269,6 +271,31 @@ class TdlibManager(context: Context) {
                 if (item.itemKey == itemKey) item.copy(localSavedUri = savedUri) else item
             }
         }
+    }
+
+    suspend fun resolveActiveFileId(item: ForwardedMediaItem): Int {
+        if (item.remoteFileId.isNotBlank()) {
+            val remoteResult = sendRequest(TdApi.GetRemoteFile(item.remoteFileId, null)).getOrNull()
+            if (remoteResult != null && remoteResult.id > 0) {
+                val freshRemoteId = remoteResult.remote?.id?.takeIf { it.isNotBlank() } ?: item.remoteFileId
+                val freshUniqueId = remoteResult.remote?.uniqueId?.takeIf { it.isNotBlank() } ?: item.uniqueFileId
+                updateAndPersistMediaItems { current ->
+                    current.map { existing ->
+                        if (existing.itemKey == item.itemKey) {
+                            existing.copy(
+                                fileId = remoteResult.id,
+                                remoteFileId = freshRemoteId,
+                                uniqueFileId = freshUniqueId
+                            )
+                        } else {
+                            existing
+                        }
+                    }
+                }
+                return remoteResult.id
+            }
+        }
+        return refreshFileReference(item.chatId, item.messageId) ?: item.fileId
     }
 
     suspend fun refreshFileReference(chatId: Long, messageId: Long): Int? {
@@ -591,7 +618,9 @@ class TdlibManager(context: Context) {
                         thumbnailPath = item.thumbnailPath ?: prev.thumbnailPath,
                         posterPath = item.posterPath ?: prev.posterPath,
                         extractedFramePath = item.extractedFramePath ?: prev.extractedFramePath,
-                        localSavedUri = item.localSavedUri ?: prev.localSavedUri
+                        localSavedUri = item.localSavedUri ?: prev.localSavedUri,
+                        remoteFileId = item.remoteFileId.ifBlank { prev.remoteFileId },
+                        uniqueFileId = item.uniqueFileId.ifBlank { prev.uniqueFileId }
                     )
                 } else {
                     item
@@ -649,7 +678,9 @@ class TdlibManager(context: Context) {
                         thumbnailFileId = thumbFile?.id,
                         thumbnailPath = thumbPath,
                         mediaAlbumId = message.mediaAlbumId,
-                        caption = content.caption?.text.orEmpty()
+                        caption = content.caption?.text.orEmpty(),
+                        remoteFileId = file.remote?.id.orEmpty(),
+                        uniqueFileId = file.remote?.uniqueId.orEmpty()
                     )
                 }
 
@@ -677,7 +708,9 @@ class TdlibManager(context: Context) {
                         thumbnailFileId = thumbFile?.id,
                         thumbnailPath = thumbPath,
                         mediaAlbumId = message.mediaAlbumId,
-                        caption = content.caption?.text.orEmpty()
+                        caption = content.caption?.text.orEmpty(),
+                        remoteFileId = file.remote?.id.orEmpty(),
+                        uniqueFileId = file.remote?.uniqueId.orEmpty()
                     )
                 }
 

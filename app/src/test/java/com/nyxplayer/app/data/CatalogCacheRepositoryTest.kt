@@ -29,7 +29,9 @@ class CatalogCacheRepositoryTest {
                 thumbnailPath = "/cache/thumb.jpg",
                 posterPath = "/cache/poster.jpg",
                 mediaAlbumId = 999L,
-                caption = "Dune Part Two"
+                caption = "Dune Part Two",
+                remoteFileId = "BAACAgUAAxkBAAI_remote_id",
+                uniqueFileId = "AgAD_unique_id"
             )
             val episode = ForwardedMediaItem(
                 chatId = 1001L,
