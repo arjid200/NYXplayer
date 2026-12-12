@@ -2,7 +2,9 @@ package com.nyxplayer.app
 
 import android.app.Activity
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -12,13 +14,13 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -61,6 +63,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        unlockMaxRefreshRate()
 
         val app = application as NyxApplication
 
@@ -203,22 +206,20 @@ class MainActivity : ComponentActivity() {
                 AnimatedContent(
                     targetState = currentRouteKey,
                     transitionSpec = {
-                        val dur = 240
-                        val easing = FastOutSlowInEasing
+                        val slideSpring = spring<IntOffset>(dampingRatio = 0.82f, stiffness = 420f)
+                        val fadeSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 420f)
                         if (targetState == "player" || initialState == "player") {
-                            fadeIn(tween(dur, easing = easing)) togetherWith
-                                fadeOut(tween(200, easing = easing))
+                            fadeIn(fadeSpring) togetherWith fadeOut(fadeSpring)
                         } else if (targetState == "loading" || initialState == "loading") {
-                            fadeIn(tween(180, easing = easing)) togetherWith
-                                fadeOut(tween(160, easing = easing))
+                            fadeIn(fadeSpring) togetherWith fadeOut(fadeSpring)
                         } else {
                             val forward = targetState == "settings" || targetState == "edit_keys"
-                            val slideIn = slideInHorizontally(tween(dur, easing = easing)) { w ->
+                            val slideIn = slideInHorizontally(slideSpring) { w ->
                                 if (forward) w / 4 else -w / 4
-                            } + fadeIn(tween(dur, easing = easing))
-                            val slideOut = slideOutHorizontally(tween(dur, easing = easing)) { w ->
+                            } + fadeIn(fadeSpring)
+                            val slideOut = slideOutHorizontally(slideSpring) { w ->
                                 if (forward) -w / 4 else w / 4
-                            } + fadeOut(tween(200, easing = easing))
+                            } + fadeOut(fadeSpring)
                             slideIn togetherWith slideOut
                         }
                     },
@@ -427,6 +428,28 @@ class MainActivity : ComponentActivity() {
                         onDismiss = { pendingDeleteTarget = null }
                     )
                 }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun unlockMaxRefreshRate() {
+        val activeDisplay: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            windowManager.defaultDisplay
+        }
+        val currentMode = activeDisplay?.mode ?: return
+        val bestMode = activeDisplay.supportedModes
+            .filter {
+                it.physicalWidth == currentMode.physicalWidth &&
+                    it.physicalHeight == currentMode.physicalHeight &&
+                    it.refreshRate <= 165.5f
+            }
+            .maxByOrNull { it.refreshRate }
+        if (bestMode != null && bestMode.modeId != currentMode.modeId) {
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = bestMode.modeId
             }
         }
     }

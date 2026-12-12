@@ -5,12 +5,23 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -278,15 +289,43 @@ fun MainNavigation(
     }
 
     val stateHolder = rememberSaveableStateHolder()
+    val haptics = LocalHapticFeedback.current
+    var isNavCondensed by remember { mutableStateOf(false) }
 
-    Box(modifier = modifier.fillMaxSize().background(AppleTvColors.Background)) {
+    val scrollMorphConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -8f && !isNavCondensed) {
+                    isNavCondensed = true
+                } else if (available.y > 8f && isNavCondensed) {
+                    isNavCondensed = false
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(AppleTvColors.Background)
+            .nestedScroll(scrollMorphConnection)
+    ) {
         Scaffold(
             containerColor = AppleTvColors.Background,
             bottomBar = {
                 AppleTvFloatingBottomBar(
                     currentTab = currentTab,
                     activeDownloadsCount = activeDownloadTasks.size,
-                    onSelectTab = { currentTab = it }
+                    isCondensed = isNavCondensed,
+                    onExpand = { isNavCondensed = false },
+                    onSelectTab = { tab ->
+                        if (tab != currentTab) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentTab = tab
+                        }
+                        isNavCondensed = false
+                    }
                 )
             }
         ) { innerPadding ->
@@ -294,8 +333,8 @@ fun MainNavigation(
             AnimatedContent(
                 targetState = currentTab,
                 transitionSpec = {
-                    fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(140, easing = FastOutSlowInEasing))
+                    val fadeSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 420f)
+                    fadeIn(fadeSpring) togetherWith fadeOut(fadeSpring)
                 },
                 label = "appleTvTabSwitch"
             ) { tab ->
@@ -412,6 +451,8 @@ fun MainNavigation(
 private fun AppleTvFloatingBottomBar(
     currentTab: AppleTvTab,
     activeDownloadsCount: Int,
+    isCondensed: Boolean,
+    onExpand: () -> Unit,
     onSelectTab: (AppleTvTab) -> Unit
 ) {
     val mainTabs = remember {
@@ -422,6 +463,24 @@ private fun AppleTvFloatingBottomBar(
             AppleTvTab.LIBRARY
         )
     }
+    val morphFraction by animateFloatAsState(
+        targetValue = if (isCondensed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "navMorphFraction"
+    )
+    val barHeight by animateDpAsState(
+        targetValue = if (isCondensed) 48.dp else 62.dp,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "navBarHeight"
+    )
+    val searchSize by animateDpAsState(
+        targetValue = if (isCondensed) 48.dp else 62.dp,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "searchBtnSize"
+    )
+
+    val activeMainIndex = mainTabs.indexOf(currentTab)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -429,66 +488,100 @@ private fun AppleTvFloatingBottomBar(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left/Center Main Floating Liquid Glass Pill (4 tabs)
-        Row(
+        // Left/Center Main Floating Liquid Glass Pill (4 tabs + sliding glass indicator)
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .height(62.dp)
+                .height(barHeight)
                 .liquidGlass(CircleShape)
                 .padding(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+            contentAlignment = Alignment.CenterStart
         ) {
-            mainTabs.forEach { tab ->
-                val selected = currentTab == tab
-                val tint = if (selected) AppleTvColors.TextPrimary else AppleTvColors.TextSecondary
-                val interactionSource = remember { MutableInteractionSource() }
+            val tabWidth = maxWidth / mainTabs.size
+            val indicatorOffsetX by animateDpAsState(
+                targetValue = if (activeMainIndex >= 0) tabWidth * activeMainIndex else 0.dp,
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                label = "activeTabIndicatorOffset"
+            )
 
+            if (activeMainIndex >= 0) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
+                        .width(tabWidth)
+                        .height(barHeight - 10.dp)
+                        .graphicsLayer {
+                            translationX = indicatorOffsetX.toPx()
+                        }
                         .clip(CircleShape)
-                        .background(
-                            if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
-                            CircleShape
-                        )
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                            onClick = { onSelectTab(tab) }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .background(Color.White.copy(alpha = 0.14f))
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                mainTabs.forEach { tab ->
+                    val selected = currentTab == tab
+                    val tint = if (selected) AppleTvColors.TextPrimary else AppleTvColors.TextSecondary
+                    val interactionSource = remember { MutableInteractionSource() }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(barHeight - 10.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = {
+                                    if (isCondensed) onExpand()
+                                    onSelectTab(tab)
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box {
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label,
-                                tint = tint,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            if (tab == AppleTvTab.LIBRARY && activeDownloadsCount > 0) {
-                                Box(
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.label,
+                                    tint = tint,
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 5.dp, y = (-2).dp)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(AppleTvColors.Emerald)
+                                        .size(22.dp)
+                                        .graphicsLayer {
+                                            val scale = 1f - (morphFraction * 0.06f)
+                                            scaleX = scale
+                                            scaleY = scale
+                                        }
+                                )
+                                if (tab == AppleTvTab.LIBRARY && activeDownloadsCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 5.dp, y = (-2).dp)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(AppleTvColors.Emerald)
+                                    )
+                                }
+                            }
+                            if (morphFraction < 0.85f) {
+                                Text(
+                                    text = tab.label,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = tint,
+                                    maxLines = 1,
+                                    modifier = Modifier.graphicsLayer {
+                                        alpha = (1f - morphFraction * 1.4f).coerceIn(0f, 1f)
+                                    }
                                 )
                             }
                         }
-                        Text(
-                            text = tab.label,
-                            fontSize = 10.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = tint,
-                            maxLines = 1
-                        )
                     }
                 }
             }
@@ -501,19 +594,22 @@ private fun AppleTvFloatingBottomBar(
         val searchInteraction = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
-                .size(62.dp)
+                .size(searchSize)
                 .liquidGlass(
                     shape = CircleShape,
                     backgroundColor = if (searchSelected) {
                         Color.White.copy(alpha = 0.22f)
                     } else {
-                        AppleTvColors.LiquidGlassBg
+                        null
                     }
                 )
                 .clickable(
                     interactionSource = searchInteraction,
                     indication = null,
-                    onClick = { onSelectTab(AppleTvTab.SEARCH) }
+                    onClick = {
+                        if (isCondensed) onExpand()
+                        onSelectTab(AppleTvTab.SEARCH)
+                    }
                 ),
             contentAlignment = Alignment.Center
         ) {

@@ -6,6 +6,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -16,6 +17,7 @@ import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -29,6 +31,14 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.BrightnessHigh
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.positionChange
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -138,6 +148,14 @@ import kotlin.math.roundToInt
 private val AppleGlassPillBg = AppleTvColors.LiquidGlassBg
 private val AppleGlassPillBorder = AppleTvColors.LiquidGlassTopBorder
 
+private enum class PlayerDragMode {
+    NONE,
+    HORIZONTAL_SCRUB,
+    DISMISS_PULL,
+    LEFT_BRIGHTNESS,
+    RIGHT_VOLUME
+}
+
 private enum class AspectMode(val shortLabel: String, val toastLabel: String, val resizeMode: Int) {
     FIT("Fit", "Original Aspect", AspectRatioFrameLayout.RESIZE_MODE_FIT),
     FILL("Fill", "Zoomed to Fill", AspectRatioFrameLayout.RESIZE_MODE_ZOOM)
@@ -206,6 +224,40 @@ fun PlayerScreen(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     var videoStageWidthPx by remember { mutableIntStateOf(1) }
+    var videoStageHeightPx by remember { mutableIntStateOf(1) }
+
+    val density = LocalDensity.current
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    val maxMusicVolume = remember(audioManager) {
+        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    }
+    var brightnessLevel by remember {
+        mutableFloatStateOf(
+            activity?.window?.attributes?.screenBrightness?.takeIf { it > 0f } ?: 0.5f
+        )
+    }
+    var volumeFraction by remember {
+        mutableFloatStateOf(
+            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxMusicVolume.toFloat()
+        )
+    }
+    var showBrightnessHud by remember { mutableStateOf(false) }
+    var brightnessHudTick by remember { mutableIntStateOf(0) }
+    var showVolumeHud by remember { mutableStateOf(false) }
+    var volumeHudTick by remember { mutableIntStateOf(0) }
+
+    var gestureScrubTargetMs by remember { mutableStateOf<Long?>(null) }
+    var gestureScrubDeltaMs by remember { mutableLongStateOf(0L) }
+    var isHold2xActive by remember { mutableStateOf(false) }
+    var isDraggingGesture by remember { mutableStateOf(false) }
+    var dismissDragOffsetY by remember { mutableFloatStateOf(0f) }
+    val animatedDismissOffsetY by animateFloatAsState(
+        targetValue = dismissDragOffsetY,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "playerDismissOffsetY"
+    )
 
     // Immersive system bars
     DisposableEffect(activity) {
@@ -304,8 +356,8 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(playbackSpeed) {
-        exoPlayer.setPlaybackSpeed(playbackSpeed)
+    LaunchedEffect(playbackSpeed, isHold2xActive) {
+        exoPlayer.setPlaybackSpeed(if (isHold2xActive) 2.0f else playbackSpeed)
     }
 
     LaunchedEffect(exoPlayer, isScrubbing) {
@@ -347,6 +399,20 @@ fun PlayerScreen(
         }
     }
 
+    LaunchedEffect(brightnessHudTick) {
+        if (brightnessHudTick > 0) {
+            delay(1_100L)
+            showBrightnessHud = false
+        }
+    }
+
+    LaunchedEffect(volumeHudTick) {
+        if (volumeHudTick > 0) {
+            delay(1_100L)
+            showVolumeHud = false
+        }
+    }
+
     val audioChoices = remember(currentTracks) {
         extractTrackChoices(currentTracks, C.TRACK_TYPE_AUDIO)
     }
@@ -362,7 +428,17 @@ fun PlayerScreen(
         modifier = modifier
             .fillMaxSize()
             .background(AppleTvColors.Background)
-            .onSizeChanged { videoStageWidthPx = it.width.coerceAtLeast(1) }
+            .graphicsLayer {
+                val progress = (animatedDismissOffsetY / 500f).coerceIn(0f, 0.25f)
+                translationY = animatedDismissOffsetY
+                val scale = 1f - progress * 0.5f
+                scaleX = scale
+                scaleY = scale
+            }
+            .onSizeChanged {
+                videoStageWidthPx = it.width.coerceAtLeast(1)
+                videoStageHeightPx = it.height.coerceAtLeast(1)
+            }
             // Two-finger pinch-to-zoom Fit <-> Fill
             .pointerInput(isLocked) {
                 if (isLocked) return@pointerInput
@@ -389,9 +465,140 @@ fun PlayerScreen(
                     } while (event.changes.any { it.pressed })
                 }
             }
-            // Single tap toggle controls + Double-tap +/-10s seek
+            // Conflict-free swipe gestures: Brightness (left 35%), Volume (right 35%),
+            // Horizontal timeline scrub, and Top-edge swipe-down dismiss
+            .pointerInput(isLocked, exoPlayer, durationMs, videoStageWidthPx, videoStageHeightPx) {
+                if (isLocked) return@pointerInput
+                val touchSlop = viewConfiguration.touchSlop
+                val dismissThresholdPx = with(density) { 110.dp.toPx() }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var mode = PlayerDragMode.NONE
+                    var accumDx = 0f
+                    var accumDy = 0f
+                    var scrubStartPosMs = 0L
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.count { it.pressed } >= 2) {
+                                // Multi-touch pinch takes priority
+                                break
+                            }
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+
+                            val delta = change.positionChange()
+                            if (mode == PlayerDragMode.NONE) {
+                                accumDx += delta.x
+                                accumDy += delta.y
+                                val absX = kotlin.math.abs(accumDx)
+                                val absY = kotlin.math.abs(accumDy)
+                                if (absX > touchSlop || absY > touchSlop) {
+                                    isDraggingGesture = true
+                                    isHold2xActive = false
+                                    mode = when {
+                                        absX > absY -> {
+                                            scrubStartPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                            PlayerDragMode.HORIZONTAL_SCRUB
+                                        }
+                                        accumDy > 0f && down.position.y < videoStageHeightPx * 0.22f -> {
+                                            PlayerDragMode.DISMISS_PULL
+                                        }
+                                        down.position.x < videoStageWidthPx * 0.35f -> {
+                                            showBrightnessHud = true
+                                            PlayerDragMode.LEFT_BRIGHTNESS
+                                        }
+                                        down.position.x > videoStageWidthPx * 0.65f -> {
+                                            showVolumeHud = true
+                                            PlayerDragMode.RIGHT_VOLUME
+                                        }
+                                        else -> PlayerDragMode.NONE
+                                    }
+                                    if (mode == PlayerDragMode.NONE) break
+                                }
+                            } else {
+                                change.consume()
+                                when (mode) {
+                                    PlayerDragMode.HORIZONTAL_SCRUB -> {
+                                        accumDx += delta.x
+                                        val maxDur = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+                                        val deltaMs = ((accumDx / videoStageWidthPx.toFloat()) * 90_000L).toLong()
+                                        val target = (scrubStartPosMs + deltaMs).coerceIn(0L, maxDur)
+                                        gestureScrubTargetMs = target
+                                        gestureScrubDeltaMs = target - scrubStartPosMs
+                                    }
+                                    PlayerDragMode.DISMISS_PULL -> {
+                                        dismissDragOffsetY = (dismissDragOffsetY + delta.y).coerceAtLeast(0f)
+                                    }
+                                    PlayerDragMode.LEFT_BRIGHTNESS -> {
+                                        val step = -delta.y / (videoStageHeightPx * 0.65f)
+                                        brightnessLevel = (brightnessLevel + step).coerceIn(0.02f, 1.0f)
+                                        activity?.window?.let { win ->
+                                            win.attributes = win.attributes.apply {
+                                                screenBrightness = brightnessLevel
+                                            }
+                                        }
+                                        showBrightnessHud = true
+                                        brightnessHudTick++
+                                    }
+                                    PlayerDragMode.RIGHT_VOLUME -> {
+                                        val step = -delta.y / (videoStageHeightPx * 0.65f)
+                                        volumeFraction = (volumeFraction + step).coerceIn(0f, 1f)
+                                        val targetVol = (volumeFraction * maxMusicVolume).roundToInt()
+                                            .coerceIn(0, maxMusicVolume)
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                        showVolumeHud = true
+                                        volumeHudTick++
+                                    }
+                                    PlayerDragMode.NONE -> Unit
+                                }
+                            }
+                        }
+                    } finally {
+                        when (mode) {
+                            PlayerDragMode.HORIZONTAL_SCRUB -> {
+                                gestureScrubTargetMs?.let { target ->
+                                    exoPlayer.seekTo(target)
+                                    currentPositionMs = target
+                                }
+                                gestureScrubTargetMs = null
+                            }
+                            PlayerDragMode.DISMISS_PULL -> {
+                                if (dismissDragOffsetY >= dismissThresholdPx) {
+                                    dismissDragOffsetY = 0f
+                                    onBack()
+                                } else {
+                                    dismissDragOffsetY = 0f
+                                }
+                            }
+                            PlayerDragMode.LEFT_BRIGHTNESS -> brightnessHudTick++
+                            PlayerDragMode.RIGHT_VOLUME -> volumeHudTick++
+                            PlayerDragMode.NONE -> Unit
+                        }
+                        isDraggingGesture = false
+                    }
+                }
+            }
+            // Single tap toggle controls + Double-tap +/-10s seek + Press-and-hold 2x speed
             .pointerInput(isLocked, exoPlayer, durationMs) {
                 detectTapGestures(
+                    onPress = {
+                        if (!isLocked) {
+                            try {
+                                val releasedEarly = withTimeoutOrNull(280L) {
+                                    tryAwaitRelease()
+                                }
+                                if (releasedEarly == null && !isDraggingGesture) {
+                                    isHold2xActive = true
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    tryAwaitRelease()
+                                }
+                            } finally {
+                                isHold2xActive = false
+                            }
+                        }
+                    },
                     onTap = {
                         isControlsVisible = !isControlsVisible
                     },
@@ -473,35 +680,146 @@ fun PlayerScreen(
         // Double-tap seek indicator
         AnimatedVisibility(
             visible = doubleTapSide != null && doubleTapSeconds > 0,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(180)),
+            enter = fadeIn(spring(dampingRatio = 0.82f, stiffness = 420f)),
+            exit = fadeOut(spring(dampingRatio = 0.82f, stiffness = 420f)),
             modifier = Modifier
                 .align(if (doubleTapSide == -1) Alignment.CenterStart else Alignment.CenterEnd)
                 .padding(horizontal = 44.dp)
         ) {
-            Surface(
-                color = AppleGlassPillBg,
-                shape = CircleShape,
-                border = BorderStroke(0.5.dp, AppleGlassPillBorder)
+            Row(
+                modifier = Modifier
+                    .liquidGlass(CircleShape)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = if (doubleTapSide == -1) Icons.Rounded.Replay10 else Icons.Rounded.Forward10,
-                        contentDescription = null,
-                        tint = AppleTvColors.TextPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "${doubleTapSeconds}s",
-                        color = AppleTvColors.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                Icon(
+                    imageVector = if (doubleTapSide == -1) Icons.Rounded.Replay10 else Icons.Rounded.Forward10,
+                    contentDescription = null,
+                    tint = AppleTvColors.TextPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "${doubleTapSeconds}s",
+                    color = AppleTvColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // Left Vertical Brightness Liquid Glass Capsule HUD
+        AnimatedVisibility(
+            visible = showBrightnessHud,
+            enter = fadeIn(spring(dampingRatio = 0.82f, stiffness = 420f)),
+            exit = fadeOut(spring(dampingRatio = 0.82f, stiffness = 420f)),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .safeDrawingPadding()
+                .padding(start = 24.dp)
+        ) {
+            AppleVerticalLevelCapsule(
+                icon = Icons.Rounded.BrightnessHigh,
+                fraction = brightnessLevel
+            )
+        }
+
+        // Right Vertical Volume Liquid Glass Capsule HUD
+        AnimatedVisibility(
+            visible = showVolumeHud,
+            enter = fadeIn(spring(dampingRatio = 0.82f, stiffness = 420f)),
+            exit = fadeOut(spring(dampingRatio = 0.82f, stiffness = 420f)),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .safeDrawingPadding()
+                .padding(end = 24.dp)
+        ) {
+            val volumeIcon = when {
+                volumeFraction <= 0.01f -> Icons.AutoMirrored.Rounded.VolumeOff
+                volumeFraction < 0.5f -> Icons.AutoMirrored.Rounded.VolumeDown
+                else -> Icons.AutoMirrored.Rounded.VolumeUp
+            }
+            AppleVerticalLevelCapsule(
+                icon = volumeIcon,
+                fraction = volumeFraction
+            )
+        }
+
+        // Centered Horizontal Timeline Scrub Preview Liquid Glass Pill
+        AnimatedVisibility(
+            visible = gestureScrubTargetMs != null,
+            enter = fadeIn(spring(dampingRatio = 0.82f, stiffness = 420f)),
+            exit = fadeOut(spring(dampingRatio = 0.82f, stiffness = 420f)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            val targetMs = gestureScrubTargetMs ?: 0L
+            val deltaSec = gestureScrubDeltaMs / 1000L
+            val deltaPrefix = if (deltaSec >= 0) "+" else "-"
+            val absDeltaSec = kotlin.math.abs(deltaSec)
+            val deltaText = String.format(
+                Locale.US,
+                "%s%d:%02d",
+                deltaPrefix,
+                absDeltaSec / 60L,
+                absDeltaSec % 60L
+            )
+            Column(
+                modifier = Modifier
+                    .liquidGlass(RoundedCornerShape(18.dp))
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = if (durationMs > 0L) {
+                        "${formatDurationMs(targetMs)} / ${formatDurationMs(durationMs)}"
+                    } else {
+                        formatDurationMs(targetMs)
+                    },
+                    color = AppleTvColors.TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+                Text(
+                    text = deltaText,
+                    color = AppleTvColors.MetadataLight,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+        }
+
+        // Press-and-hold 2x Speed Liquid Glass Pill
+        AnimatedVisibility(
+            visible = isHold2xActive,
+            enter = fadeIn(spring(dampingRatio = 0.82f, stiffness = 420f)),
+            exit = fadeOut(spring(dampingRatio = 0.82f, stiffness = 420f)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .safeDrawingPadding()
+                .padding(top = 18.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .liquidGlass(CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = "2x Speed",
+                    color = AppleTvColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Icon(
+                    imageVector = Icons.Rounded.FastForward,
+                    contentDescription = null,
+                    tint = AppleTvColors.TextPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
 
@@ -1249,6 +1567,56 @@ private fun AppleTvTracksSheetContent(
             }
         }
         Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+private fun AppleVerticalLevelCapsule(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    fraction: Float
+) {
+    val animatedFraction by animateFloatAsState(
+        targetValue = fraction.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "appleVerticalLevel"
+    )
+    Column(
+        modifier = Modifier
+            .width(44.dp)
+            .height(160.dp)
+            .liquidGlass(CircleShape)
+            .padding(vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = AppleTvColors.TextPrimary,
+            modifier = Modifier.size(18.dp)
+        )
+        Canvas(
+            modifier = Modifier
+                .width(6.dp)
+                .weight(1f)
+        ) {
+            val radius = CornerRadius(size.width / 2f, size.width / 2f)
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.24f),
+                topLeft = Offset.Zero,
+                size = size,
+                cornerRadius = radius
+            )
+            val fillH = (size.height * animatedFraction).coerceIn(0f, size.height)
+            if (fillH > 0f) {
+                drawRoundRect(
+                    color = AppleTvColors.TextPrimary,
+                    topLeft = Offset(0f, size.height - fillH),
+                    size = Size(size.width, fillH),
+                    cornerRadius = radius
+                )
+            }
+        }
     }
 }
 
