@@ -567,11 +567,12 @@ class TdlibManager(context: Context) {
             isRoaming: Boolean
         ): TdApi.NetworkType {
             if (!hasInternet) return TdApi.NetworkTypeNone()
-            return when {
-                isWifiOrEthernet -> TdApi.NetworkTypeWiFi()
-                isCellular && isRoaming -> TdApi.NetworkTypeMobileRoaming()
-                isCellular -> TdApi.NetworkTypeMobile()
-                else -> TdApi.NetworkTypeOther()
+            // Always report NetworkTypeWiFi when any internet transport (Wi-Fi or 4G/5G SIM) is active
+            // so TDLib's C++ core does not throttle socket buffers or MTProto concurrency.
+            return if (isWifiOrEthernet || isCellular || isRoaming) {
+                TdApi.NetworkTypeWiFi()
+            } else {
+                TdApi.NetworkTypeOther()
             }
         }
 

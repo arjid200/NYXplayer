@@ -52,6 +52,7 @@ sealed interface DownloadStatus {
     data object Idle : DownloadStatus
     data class Queued(val position: Int) : DownloadStatus
     data object Downloading : DownloadStatus
+    data object Reconnecting : DownloadStatus
     data object SavingToFolder : DownloadStatus
     data object Paused : DownloadStatus
     data class FloodWait(val resumeAtEpochMs: Long) : DownloadStatus
@@ -128,6 +129,11 @@ class ChunkDownloadManager private constructor(
 
         val existing = _downloads.value[key]
         if (targetFileNameOverride == null && existing?.status is DownloadStatus.Completed) return
+
+        if (targetFileNameOverride == null && activeJobs.entries.any { it.key != key && it.value.isActive }) {
+            enqueueOrderedBatch(listOf(item))
+            return
+        }
 
         if (existing?.status is DownloadStatus.Error) {
             updateTask(key, item) {
@@ -515,11 +521,24 @@ class ChunkDownloadManager private constructor(
                             val now = System.currentTimeMillis()
                             if (now < globalFloodWaitUntilMs.get()) continue
                             if (now - lastProgressAtMs.get() >= STALL_TIMEOUT_MS) {
-                                val activeFid = currentFileId.get()
-                                manager.sendRequest(TdApi.CancelDownloadFile(activeFid, false))
+                                updateTask(key, initialItem) {
+                                    it.copy(
+                                        status = DownloadStatus.Reconnecting,
+                                        speedBytesPerSec = 0L
+                                    )
+                                }
+                                val oldFid = currentFileId.get()
+                                manager.sendRequest(TdApi.CancelDownloadFile(oldFid, false))
+                                val refreshed = manager.refreshFileReference(
+                                    initialItem.chatId,
+                                    initialItem.messageId
+                                )
+                                if (refreshed != null) {
+                                    currentFileId.set(refreshed)
+                                }
                                 manager.sendRequest(
                                     TdApi.DownloadFile(
-                                        activeFid,
+                                        currentFileId.get(),
                                         DOWNLOAD_PRIORITY,
                                         currentOffset.get(),
                                         0L,
@@ -984,8 +1003,8 @@ class ChunkDownloadManager private constructor(
         internal const val CHUNK_SIZE_BYTES = 1_048_576L // 1 MB (128 KB aligned)
         internal const val CHUNK_ALIGN_BYTES = 131_072L // 128 KB
         private const val WATCHDOG_POLL_MS = 5_000L
-        private const val STALL_TIMEOUT_MS = 30_000L
-        private const val SPEED_SAMPLE_INTERVAL_MS = 500L
+        private const val STALL_TIMEOUT_MS = 20_000L
+        private const val SPEED_SAMPLE_INTERVAL_MS = 350L
         private const val EMA_WINDOW_SECONDS = 3.0
         private const val EMA_ALPHA = 0.3
         private const val META_CHECKPOINT_INTERVAL_BYTES = 2L * 1024L * 1024L

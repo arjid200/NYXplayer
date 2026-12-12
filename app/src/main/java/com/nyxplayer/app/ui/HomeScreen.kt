@@ -17,8 +17,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -146,6 +148,7 @@ fun HomeScreen(
     }
     var selectedFilter by rememberSaveable { mutableStateOf(CatalogFilter.ALL) }
     var selectedDetailsEntryKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedInitialSeasonNumber by rememberSaveable { mutableStateOf<Int?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -257,6 +260,7 @@ fun HomeScreen(
         allCatalogItems.mapNotNull { item ->
             val task = catalogDownloads[item.itemKey] ?: return@mapNotNull null
             if (task.status is DownloadStatus.Downloading ||
+                task.status is DownloadStatus.Reconnecting ||
                 task.status is DownloadStatus.SavingToFolder ||
                 task.status is DownloadStatus.Paused ||
                 task.status is DownloadStatus.FloodWait
@@ -487,16 +491,24 @@ fun HomeScreen(
                                                 key = { "active_${it.first.itemKey}" },
                                                 contentType = { "active_poster" }
                                             ) { (item, task) ->
-                                                val parsedMovie = MovieEntry(
-                                                    item = item,
-                                                    cleanTitle = item.fileName.substringBeforeLast('.')
-                                                )
+                                                val openItemDetails = {
+                                                    val (resolvedEntry, seasonNum) =
+                                                        MediaGroupingEngine.resolveEntryAndSeason(item, groupedLibrary)
+                                                    selectedInitialSeasonNumber = seasonNum
+                                                    selectedDetailsEntryKey = entryKey(resolvedEntry)
+                                                }
                                                 ActivePosterCard(
                                                     item = item,
                                                     taskState = task,
                                                     onClick = {
-                                                        selectedDetailsEntryKey = entryKey(parsedMovie)
+                                                        if (task.status is DownloadStatus.Completed) {
+                                                            val local = localByKey[item.itemKey]?.second
+                                                            if (local != null) onPlayLocalFile(local) else onPlayMedia(item)
+                                                        } else {
+                                                            openItemDetails()
+                                                        }
                                                     },
+                                                    onLongClick = openItemDetails,
                                                     modifier = Modifier.animateItem(
                                                         placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
                                                     )
@@ -662,13 +674,24 @@ fun HomeScreen(
                                     key = { "grid_active_${it.first.itemKey}" },
                                     contentType = { "active_poster" }
                                 ) { (item, task) ->
-                                    val movie = MovieEntry(item, item.fileName.substringBeforeLast('.'))
+                                    val openItemDetails = {
+                                        val (resolvedEntry, seasonNum) =
+                                            MediaGroupingEngine.resolveEntryAndSeason(item, groupedLibrary)
+                                        selectedInitialSeasonNumber = seasonNum
+                                        selectedDetailsEntryKey = entryKey(resolvedEntry)
+                                    }
                                     ActivePosterCard(
                                         item = item,
                                         taskState = task,
                                         onClick = {
-                                            selectedDetailsEntryKey = entryKey(movie)
+                                            if (task.status is DownloadStatus.Completed) {
+                                                val local = localByKey[item.itemKey]?.second
+                                                if (local != null) onPlayLocalFile(local) else onPlayMedia(item)
+                                            } else {
+                                                openItemDetails()
+                                            }
                                         },
+                                        onLongClick = openItemDetails,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .animateItem(
@@ -690,7 +713,11 @@ fun HomeScreen(
             entry = selectedDetailsEntry,
             folderLabel = folderLabel,
             downloads = catalogDownloads,
-            onDismiss = { selectedDetailsEntryKey = null },
+            initialSeasonNumber = selectedInitialSeasonNumber,
+            onDismiss = {
+                selectedDetailsEntryKey = null
+                selectedInitialSeasonNumber = null
+            },
             onStartOrResumeDownload = onStartOrResumeDownload,
             onPauseDownload = onPauseDownload,
             onEnqueueBatch = onEnqueueBatch,
@@ -1147,11 +1174,13 @@ private fun SeriesPosterCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ActivePosterCard(
     item: ForwardedMediaItem,
     taskState: DownloadTaskState,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = onClick,
     modifier: Modifier = Modifier
 ) {
     val cleanTitle = remember(item.fileName) { item.fileName.substringBeforeLast('.') }
@@ -1163,7 +1192,10 @@ private fun ActivePosterCard(
             .width(108.dp)
             .aspectRatio(2f / 3f)
             .bounceClick(targetScale = 0.96f)
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.45f)),
         colors = CardDefaults.cardColors(containerColor = CinemaCardBg)
@@ -1243,6 +1275,7 @@ private fun ActivePosterSpeedBadge(
             Text(
                 text = when (taskState.status) {
                     is DownloadStatus.Paused -> "Paused"
+                    is DownloadStatus.Reconnecting -> "Reconnecting..."
                     is DownloadStatus.SavingToFolder -> "Saving..."
                     else -> String.format(Locale.US, "%.1f MB/s", speedMb)
                 },
@@ -1262,6 +1295,8 @@ private fun ActivePosterProgressFooter(
 ) {
     val eta = when (val st = taskState.status) {
         is DownloadStatus.Paused -> "Paused"
+        is DownloadStatus.Reconnecting -> "Reconnecting stream..."
+        is DownloadStatus.SavingToFolder -> "Saving to folder..."
         is DownloadStatus.FloodWait -> {
             val sec = ((st.resumeAtEpochMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(1L)
             "Rate limited (${sec}s)"

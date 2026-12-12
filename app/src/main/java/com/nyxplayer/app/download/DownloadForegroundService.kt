@@ -98,6 +98,7 @@ class DownloadForegroundService : Service() {
             .onEach { map ->
                 val activeTasks = map.values.filter {
                     it.status is DownloadStatus.Downloading ||
+                        it.status is DownloadStatus.Reconnecting ||
                         it.status is DownloadStatus.FloodWait ||
                         it.status is DownloadStatus.SavingToFolder
                 }
@@ -124,6 +125,7 @@ class DownloadForegroundService : Service() {
                     }
                     val statusLine = when (val st = primary.status) {
                         is DownloadStatus.SavingToFolder -> "Saving to folder..."
+                        is DownloadStatus.Reconnecting -> "$percent% • Reconnecting stream..."
                         is DownloadStatus.FloodWait -> {
                             val waitSec = ((st.resumeAtEpochMs - System.currentTimeMillis()) / 1000L)
                                 .coerceAtLeast(1L)

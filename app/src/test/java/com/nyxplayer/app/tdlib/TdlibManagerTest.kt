@@ -103,7 +103,7 @@ class TdlibManagerTest {
             )::class.java
         )
         assertEquals(
-            TdApi.NetworkTypeMobile::class.java,
+            TdApi.NetworkTypeWiFi::class.java,
             TdlibManager.resolveNetworkType(
                 hasInternet = true,
                 isWifiOrEthernet = false,
@@ -112,7 +112,7 @@ class TdlibManagerTest {
             )::class.java
         )
         assertEquals(
-            TdApi.NetworkTypeMobileRoaming::class.java,
+            TdApi.NetworkTypeWiFi::class.java,
             TdlibManager.resolveNetworkType(
                 hasInternet = true,
                 isWifiOrEthernet = false,

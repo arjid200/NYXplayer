@@ -91,4 +91,21 @@ class MediaGroupingEngineTest {
         movie as ParsedMediaKind.Movie
         assertEquals("Blade Runner 2049", movie.cleanTitle)
     }
+
+    @Test
+    fun resolveEntryAndSeason_resolvesSeriesFolderAndSeasonForActiveEpisode() {
+        val epS2 = fakeItem(1L, "Breaking.Bad.S02E03.1080p.mkv", 500L)
+        val movie = fakeItem(2L, "Inception.2010.1080p.mkv", 900L)
+        val grouped = MediaGroupingEngine.groupMedia(listOf(epS2, movie))
+
+        val (resolvedSeries, seasonNum) = MediaGroupingEngine.resolveEntryAndSeason(epS2, grouped)
+        assertTrue(resolvedSeries is SeriesFolder)
+        assertEquals("Breaking Bad", (resolvedSeries as SeriesFolder).seriesTitle)
+        assertEquals(2, seasonNum)
+
+        val (resolvedMovie, movieSeason) = MediaGroupingEngine.resolveEntryAndSeason(movie, grouped)
+        assertTrue(resolvedMovie is MovieEntry)
+        assertEquals("Inception 2010", (resolvedMovie as MovieEntry).cleanTitle)
+        assertEquals(null, movieSeason)
+    }
 }

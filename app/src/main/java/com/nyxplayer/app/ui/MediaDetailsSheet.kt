@@ -117,7 +117,8 @@ fun MediaDetailsSheet(
     onDeleteCached: (ForwardedMediaItem) -> Unit,
     onRenameLocalFile: (Uri, String) -> Unit,
     onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
-    onPlayMedia: (ForwardedMediaItem) -> Unit
+    onPlayMedia: (ForwardedMediaItem) -> Unit,
+    initialSeasonNumber: Int? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -157,6 +158,7 @@ fun MediaDetailsSheet(
                 is SeriesFolder -> {
                     SeriesDetailsContent(
                         folder = entry,
+                        initialSeasonNumber = initialSeasonNumber,
                         downloads = downloads,
                         onClose = onDismiss,
                         onStartOrResume = onStartOrResumeDownload,
@@ -341,6 +343,26 @@ private fun MovieDetailsContent(
         }
 
         when (status) {
+            is DownloadStatus.Reconnecting -> {
+                OutlinedButton(
+                    onClick = onPause,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Pause,
+                        contentDescription = null,
+                        tint = CinemaCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Reconnecting stream...", color = CinemaCyan)
+                }
+            }
+
             is DownloadStatus.SavingToFolder -> {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -544,6 +566,7 @@ private fun MovieDetailsContent(
                     is DownloadStatus.Idle -> "Ready"
                     is DownloadStatus.Queued -> "Queued #${status.position}"
                     is DownloadStatus.Downloading -> "Downloading"
+                    is DownloadStatus.Reconnecting -> "Reconnecting stream..."
                     is DownloadStatus.SavingToFolder -> "Saving to Folder..."
                     is DownloadStatus.Paused -> "Paused"
                     is DownloadStatus.FloodWait -> "Rate Limited"
@@ -663,6 +686,7 @@ private fun LiveDownloadTelemetryCard(
 @Composable
 private fun SeriesDetailsContent(
     folder: SeriesFolder,
+    initialSeasonNumber: Int?,
     downloads: Map<String, DownloadTaskState>,
     onClose: () -> Unit,
     onStartOrResume: (ForwardedMediaItem) -> Unit,
@@ -672,7 +696,16 @@ private fun SeriesDetailsContent(
     onCancelQueue: () -> Unit,
     onPlay: (ForwardedMediaItem) -> Unit
 ) {
-    var selectedSeasonIndex by remember(folder.seriesTitle) { mutableIntStateOf(0) }
+    val initialIndex = remember(folder.seriesTitle, initialSeasonNumber) {
+        if (initialSeasonNumber == null) {
+            0
+        } else {
+            folder.seasons.indexOfFirst { it.seasonNumber == initialSeasonNumber }.coerceAtLeast(0)
+        }
+    }
+    var selectedSeasonIndex by remember(folder.seriesTitle, initialSeasonNumber) {
+        mutableIntStateOf(initialIndex)
+    }
     val seasonListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
@@ -1206,7 +1239,7 @@ private fun DetailsEpisodeCard(
                 }
 
                 when (status) {
-                    is DownloadStatus.Downloading, is DownloadStatus.FloodWait -> {
+                    is DownloadStatus.Downloading, is DownloadStatus.FloodWait, is DownloadStatus.Reconnecting -> {
                         OutlinedButton(
                             onClick = onPause,
                             shape = RoundedCornerShape(10.dp),

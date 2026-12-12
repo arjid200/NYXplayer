@@ -246,6 +246,28 @@ object MediaGroupingEngine {
             ?: item.thumbnailPath?.takeIf { it.isNotBlank() }
             ?: item.extractedFramePath?.takeIf { it.isNotBlank() }
     }
+
+    fun resolveEntryAndSeason(
+        item: ForwardedMediaItem,
+        grouped: GroupedMediaLibrary
+    ): Pair<MediaLibraryEntry, Int?> {
+        for (folder in grouped.seriesFolders) {
+            for (season in folder.seasons) {
+                if (season.episodes.any { it.item.itemKey == item.itemKey }) {
+                    return folder to season.seasonNumber
+                }
+            }
+        }
+        val movie = grouped.movies.firstOrNull { it.item.itemKey == item.itemKey }
+            ?: MovieEntry(
+                item = item,
+                cleanTitle = when (val parsed = parseFilename(item.fileName)) {
+                    is ParsedMediaKind.Movie -> parsed.cleanTitle
+                    is ParsedMediaKind.SeriesEpisode -> "${parsed.seriesTitle} • ${parsed.episodeTitle}"
+                }
+            )
+        return movie to null
+    }
 }
 
 data class PosterPhoto(
