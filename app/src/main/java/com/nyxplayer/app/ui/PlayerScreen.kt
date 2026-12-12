@@ -1,0 +1,1636 @@
+package com.nyxplayer.app.ui
+
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.ContentUris
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Rational
+import android.view.ViewGroup
+import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.nyxplayer.app.NyxApplication
+import com.nyxplayer.app.download.DownloadStatus
+import com.nyxplayer.app.download.DownloadTaskState
+import com.nyxplayer.app.player.TdlibStreamingDataSource
+import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import com.nyxplayer.app.tdlib.TdlibManager
+import com.nyxplayer.app.ui.theme.NyxColors
+import com.nyxplayer.app.ui.theme.NyxTextStyles
+import kotlinx.coroutines.delay
+import java.io.File
+import java.util.Locale
+
+private val ScrimBlack = Color(0xFF0A0B0F)
+private val GlassPillBg = Color(0xFF14161F)
+private val GlassBorder = Color(0xFF2A2F42)
+private val TrackSlate = Color(0xFF242838)
+private val ElectricCyan = Color(0xFF00E5FF)
+private val SoftViolet = Color(0xFF7C5CFF)
+private val EmeraldHealthy = Color(0xFF10B981)
+private val TextWhite = Color(0xFFF5F7FA)
+private val TextMuted = Color(0xFFB4BAC8)
+
+private enum class AspectMode(val label: String, val resizeMode: Int) {
+    FIT("Fit", AspectRatioFrameLayout.RESIZE_MODE_FIT),
+    FILL("Fill", AspectRatioFrameLayout.RESIZE_MODE_FILL),
+    ZOOM("Zoom", AspectRatioFrameLayout.RESIZE_MODE_ZOOM)
+}
+
+private enum class PlayerSheetType {
+    AUDIO, SUBTITLES, SPEED
+}
+
+private data class TrackChoice(
+    val group: Tracks.Group,
+    val trackIndex: Int,
+    val label: String,
+    val isSelected: Boolean
+)
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@AndroidxOptIn(UnstableApi::class)
+@Composable
+fun PlayerScreen(
+    item: ForwardedMediaItem,
+    downloadTaskState: DownloadTaskState?,
+    tdlibManager: TdlibManager,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val app = context.applicationContext as? NyxApplication
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+
+    var streamSpeedBytesPerSec by remember { mutableLongStateOf(0L) }
+    var streamBufferedBytes by remember { mutableLongStateOf(0L) }
+
+    val localCompletedUri = remember(item.fileName, downloadTaskState?.status) {
+        if (downloadTaskState?.status is DownloadStatus.Completed) {
+            findCompletedMediaUri(context, item.fileName)
+        } else {
+            null
+        }
+    }
+
+    val exoPlayer = remember(item.itemKey, localCompletedUri) {
+        val builder = ExoPlayer.Builder(context)
+        if (localCompletedUri == null) {
+            val dataSourceFactory = TdlibStreamingDataSource.Factory(
+                tdlibManager = tdlibManager,
+                item = item,
+                onSpeedUpdate = { speed -> streamSpeedBytesPerSec = speed },
+                onBufferedBytesUpdate = { bytes -> streamBufferedBytes = bytes }
+            )
+            builder.setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        }
+        builder.build().apply {
+            val uri = localCompletedUri
+                ?: Uri.parse("tdlib://file/${item.chatId}/${item.messageId}")
+            val mediaItem = MediaItem.Builder()
+                .setUri(uri)
+                .setMimeType(item.mimeType)
+                .build()
+            setMediaItem(mediaItem)
+            prepare()
+            playWhenReady = true
+        }
+    }
+
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var currentPositionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var bufferedPositionMs by remember { mutableLongStateOf(0L) }
+    var currentTracks by remember { mutableStateOf(Tracks.EMPTY) }
+
+    var hudVisible by remember { mutableStateOf(true) }
+    var isLocked by remember { mutableStateOf(false) }
+    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
+    var activeSheet by remember { mutableStateOf<PlayerSheetType?>(null) }
+
+    var seekFeedbackText by remember { mutableStateOf<String?>(null) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    var brightnessLevel by remember {
+        mutableFloatStateOf(
+            activity?.window?.attributes?.screenBrightness
+                ?.takeIf { it in 0f..1f } ?: 0.72f
+        )
+    }
+    val maxVolume = remember { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var volumeFraction by remember {
+        mutableFloatStateOf(
+            audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume.toFloat()
+        )
+    }
+
+    DisposableEffect(exoPlayer) {
+        app?.registerActivePlayer(exoPlayer)
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                if (exoPlayer.duration != C.TIME_UNSET) {
+                    durationMs = exoPlayer.duration
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                currentTracks = tracks
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            app?.unregisterActivePlayer(exoPlayer)
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                    activity?.isInPictureInPictureMode == true
+                if (!inPip) {
+                    exoPlayer.pause()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(exoPlayer) {
+        while (true) {
+            if (!isScrubbing) {
+                currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            }
+            if (exoPlayer.duration != C.TIME_UNSET) {
+                durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            }
+            bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+            delay(250L)
+        }
+    }
+
+    LaunchedEffect(hudVisible, isPlaying, isLocked, activeSheet, isLandscape) {
+        if (isLandscape && hudVisible && isPlaying && activeSheet == null) {
+            delay(3_500L)
+            hudVisible = false
+        }
+    }
+
+    LaunchedEffect(seekFeedbackText) {
+        if (seekFeedbackText != null) {
+            delay(700L)
+            seekFeedbackText = null
+        }
+    }
+
+    val displayedSpeed = if (localCompletedUri != null) {
+        0L
+    } else {
+        maxOf(streamSpeedBytesPerSec, downloadTaskState?.speedBytesPerSec ?: 0L)
+    }
+    val cachedBytes = if (localCompletedUri != null) {
+        item.fileSize
+    } else {
+        maxOf(streamBufferedBytes, downloadTaskState?.downloadedBytes ?: 0L)
+    }
+    val bufferedRatioFromTdlib = if (item.fileSize > 0L) {
+        (cachedBytes.toFloat() / item.fileSize.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val playFraction = if (isScrubbing) {
+        scrubFraction
+    } else {
+        (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    }
+    val playerBufferFraction = (bufferedPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val combinedBufferFraction = maxOf(playerBufferFraction, bufferedRatioFromTdlib)
+
+    val speedMb = displayedSpeed / (1024.0 * 1024.0)
+    val bufferedAheadSec = ((bufferedPositionMs - currentPositionMs) / 1000L).coerceAtLeast(0L)
+    val bufferedLabel = if (bufferedAheadSec >= 60L) {
+        "${bufferedAheadSec / 60L}m buffered"
+    } else {
+        "${bufferedAheadSec}s buffered"
+    }
+    val extBadge = item.fileName.substringAfterLast('.', "VIDEO").uppercase(Locale.US)
+    val techSubtitle = "$extBadge • ${formatFileSize(item.fileSize)}"
+
+    var stageWidthPx by remember { mutableIntStateOf(1) }
+
+    val stageModifier = Modifier
+        .onSizeChanged { stageWidthPx = it.width.coerceAtLeast(1) }
+        .pointerInput(isLocked) {
+            detectTapGestures(
+                onTap = {
+                    hudVisible = !hudVisible
+                },
+                onDoubleTap = { offset ->
+                    if (isLocked) return@detectTapGestures
+                    val isLeft = offset.x < stageWidthPx / 2f
+                    val deltaMs = if (isLeft) -10_000L else 10_000L
+                    val target = (exoPlayer.currentPosition + deltaMs)
+                        .coerceIn(0L, durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
+                    exoPlayer.seekTo(target)
+                    seekFeedbackText = if (isLeft) "-10s" else "+10s"
+                }
+            )
+        }
+        .pointerInput(isLocked) {
+            if (isLocked) return@pointerInput
+            var startX = 0f
+            detectDragGestures(
+                onDragStart = { startOffset -> startX = startOffset.x },
+                onDrag = { change, dragAmount ->
+                    change.consume()
+                    val isLeftEdge = startX < stageWidthPx * 0.45f
+                    val isRightEdge = startX > stageWidthPx * 0.55f
+                    val delta = -dragAmount.y / 600f
+                    if (isLeftEdge) {
+                        brightnessLevel = (brightnessLevel + delta).coerceIn(0.05f, 1f)
+                        activity?.window?.let { win ->
+                            val lp = win.attributes
+                            lp.screenBrightness = brightnessLevel
+                            win.attributes = lp
+                        }
+                    } else if (isRightEdge) {
+                        volumeFraction = (volumeFraction + delta).coerceIn(0f, 1f)
+                        val targetVol = (volumeFraction * maxVolume).toInt().coerceIn(0, maxVolume)
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                    }
+                }
+            )
+        }
+
+    if (isLandscape) {
+        // Landscape 16:9 Edge-to-Edge Cinema Mode
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(ScrimBlack)
+                .then(stageModifier)
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        player = exoPlayer
+                        resizeMode = aspectMode.resizeMode
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                update = { view ->
+                    view.player = exoPlayer
+                    view.resizeMode = aspectMode.resizeMode
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            if (isBuffering) {
+                CircularProgressIndicator(
+                    color = ElectricCyan,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(48.dp)
+                )
+            }
+
+            seekFeedbackText?.let { feedback ->
+                CinemaGlassPill(modifier = Modifier.align(Alignment.Center)) {
+                    Text(
+                        text = feedback,
+                        style = NyxTextStyles.TabularMono.copy(
+                            color = ElectricCyan,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = hudVisible && isLocked,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+            ) {
+                CinemaGlassPill(modifier = Modifier.clickable { isLocked = false }) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Unlock",
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Locked • Tap to Unlock",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextWhite
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = hudVisible && !isLocked,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // Top & Bottom Scrims (#0A0B0F 80% -> 0%)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(ScrimBlack.copy(alpha = 0.8f), Color.Transparent)
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, ScrimBlack.copy(alpha = 0.82f))
+                                )
+                            )
+                    )
+
+                    // Top Floating Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            CinemaGlassCircleButton(onClick = onBack) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = TextWhite
+                                )
+                            }
+                            Text(
+                                text = item.fileName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TextWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            CinemaGlassPill {
+                                Text(
+                                    text = techSubtitle,
+                                    style = NyxTextStyles.TabularMono.copy(
+                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        color = TextMuted
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            TelemetryPill(
+                                isLocal = localCompletedUri != null,
+                                speedMb = speedMb,
+                                bufferedLabel = bufferedLabel
+                            )
+                            CinemaGlassCircleButton(onClick = { isLocked = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.LockOpen,
+                                    contentDescription = "Lock screen",
+                                    tint = TextWhite,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Center Gesture & Transport Overlay
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.Center)
+                            .padding(horizontal = 24.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        EdgeVerticalSliderPill(
+                            isBrightness = true,
+                            fraction = brightnessLevel,
+                            showPercent = true
+                        )
+
+                        TransportCluster(
+                            isPlaying = isPlaying,
+                            onRewind = {
+                                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                            },
+                            onTogglePlay = {
+                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            },
+                            onForward = {
+                                val maxDur = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur))
+                            }
+                        )
+
+                        EdgeVerticalSliderPill(
+                            isBrightness = false,
+                            fraction = volumeFraction,
+                            showPercent = true
+                        )
+                    }
+
+                    // Bottom Scrubber & Action Chips
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ScrubberAndTimestamps(
+                            currentPositionMs = currentPositionMs,
+                            durationMs = durationMs,
+                            playFraction = playFraction,
+                            bufferFraction = combinedBufferFraction,
+                            isScrubbing = isScrubbing,
+                            scrubFraction = scrubFraction,
+                            onScrubStart = { f -> isScrubbing = true; scrubFraction = f },
+                            onScrubChange = { f -> scrubFraction = f },
+                            onScrubEnd = { f ->
+                                isScrubbing = false
+                                if (durationMs > 0L) exoPlayer.seekTo((f * durationMs).toLong())
+                            }
+                        )
+                        PlayerChipsRow(
+                            playbackSpeed = playbackSpeed,
+                            aspectMode = aspectMode,
+                            verboseLabels = true,
+                            onAudioClick = { activeSheet = PlayerSheetType.AUDIO },
+                            onSubtitleClick = { activeSheet = PlayerSheetType.SUBTITLES },
+                            onSpeedClick = { activeSheet = PlayerSheetType.SPEED },
+                            onAspectClick = {
+                                val modes = AspectMode.entries
+                                aspectMode = modes[(modes.indexOf(aspectMode) + 1) % modes.size]
+                            },
+                            onPipClick = { enterPipMode(activity) }
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        // Portrait Redesign Layout matching 3c._streaming_video_player_portrait_redesign
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(ScrimBlack)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Top Floating Bar + Telemetry Pill
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        CinemaGlassCircleButton(onClick = onBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = TextWhite
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.fileName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TextWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = techSubtitle,
+                                style = NyxTextStyles.TabularMono.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    color = TextMuted
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    CinemaGlassCircleButton(onClick = { isLocked = !isLocked }) {
+                        Icon(
+                            imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                            contentDescription = if (isLocked) "Unlock" else "Lock",
+                            tint = if (isLocked) ElectricCyan else TextWhite,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TelemetryPill(
+                        isLocal = localCompletedUri != null,
+                        speedMb = speedMb,
+                        bufferedLabel = bufferedLabel
+                    )
+
+                    CinemaGlassPill(
+                        modifier = Modifier.clickable {
+                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ScreenRotation,
+                                contentDescription = "Switch to landscape",
+                                tint = TextMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "16:9",
+                                style = NyxTextStyles.TabularMono.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    color = TextMuted
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Center 16:9 Cinema Video Stage + Edge Brightness/Volume & Transport Cluster
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .background(ScrimBlack)
+                    .then(stageModifier)
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            useController = false
+                            player = exoPlayer
+                            resizeMode = aspectMode.resizeMode
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    update = { view ->
+                        view.player = exoPlayer
+                        view.resizeMode = aspectMode.resizeMode
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                if (isBuffering) {
+                    CircularProgressIndicator(
+                        color = ElectricCyan,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(44.dp)
+                    )
+                }
+
+                seekFeedbackText?.let { feedback ->
+                    CinemaGlassPill(modifier = Modifier.align(Alignment.Center)) {
+                        Text(
+                            text = feedback,
+                            style = NyxTextStyles.TabularMono.copy(
+                                color = ElectricCyan,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                if (hudVisible && !isLocked) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        EdgeVerticalSliderPill(
+                            isBrightness = true,
+                            fraction = brightnessLevel,
+                            showPercent = false
+                        )
+
+                        TransportCluster(
+                            isPlaying = isPlaying,
+                            onRewind = {
+                                exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                            },
+                            onTogglePlay = {
+                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            },
+                            onForward = {
+                                val maxDur = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur))
+                            }
+                        )
+
+                        EdgeVerticalSliderPill(
+                            isBrightness = false,
+                            fraction = volumeFraction,
+                            showPercent = false
+                        )
+                    }
+                }
+            }
+
+            // Bottom Dual-Layer Scrubber, Chips & Stream Health Card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                ScrubberAndTimestamps(
+                    currentPositionMs = currentPositionMs,
+                    durationMs = durationMs,
+                    playFraction = playFraction,
+                    bufferFraction = combinedBufferFraction,
+                    isScrubbing = isScrubbing,
+                    scrubFraction = scrubFraction,
+                    onScrubStart = { f -> isScrubbing = true; scrubFraction = f },
+                    onScrubChange = { f -> scrubFraction = f },
+                    onScrubEnd = { f ->
+                        isScrubbing = false
+                        if (durationMs > 0L) exoPlayer.seekTo((f * durationMs).toLong())
+                    }
+                )
+
+                PlayerChipsRow(
+                    playbackSpeed = playbackSpeed,
+                    aspectMode = aspectMode,
+                    verboseLabels = false,
+                    onAudioClick = { activeSheet = PlayerSheetType.AUDIO },
+                    onSubtitleClick = { activeSheet = PlayerSheetType.SUBTITLES },
+                    onSpeedClick = { activeSheet = PlayerSheetType.SPEED },
+                    onAspectClick = {
+                        val modes = AspectMode.entries
+                        aspectMode = modes[(modes.indexOf(aspectMode) + 1) % modes.size]
+                    },
+                    onPipClick = { enterPipMode(activity) }
+                )
+
+                // Progressive Buffer & Stream Health Card
+                val cachedPct = (bufferedRatioFromTdlib * 100f).toInt().coerceIn(0, 100)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = GlassPillBg.copy(alpha = 0.8f),
+                    border = BorderStroke(1.dp, GlassBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(SoftViolet)
+                                )
+                                Text(
+                                    text = if (localCompletedUri != null) {
+                                        "Local MediaStore Playback"
+                                    } else {
+                                        "TDLib Progressive Stream"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextWhite
+                                )
+                            }
+                            Text(
+                                text = "$cachedPct% cached • ${formatFileSize(cachedBytes)} / ${formatFileSize(item.fileSize)}",
+                                style = NyxTextStyles.TabularMono.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    color = TextMuted
+                                )
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = EmeraldHealthy.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, EmeraldHealthy.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = "Healthy",
+                                style = NyxTextStyles.TabularMono.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    color = EmeraldHealthy
+                                ),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (activeSheet != null) {
+        ModalBottomSheet(
+            onDismissRequest = { activeSheet = null },
+            containerColor = GlassPillBg,
+            contentColor = TextWhite
+        ) {
+            when (activeSheet) {
+                PlayerSheetType.AUDIO -> {
+                    val audioTracks = remember(currentTracks) {
+                        extractTrackChoices(currentTracks, C.TRACK_TYPE_AUDIO)
+                    }
+                    TrackSelectionSheetContent(
+                        title = "Audio Track",
+                        tracks = audioTracks,
+                        includeDisableOption = false,
+                        onSelectTrack = { choice ->
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setOverrideForType(
+                                    TrackSelectionOverride(
+                                        choice.group.mediaTrackGroup,
+                                        listOf(choice.trackIndex)
+                                    )
+                                )
+                                .build()
+                            activeSheet = null
+                        },
+                        onDisableTrackType = { activeSheet = null }
+                    )
+                }
+
+                PlayerSheetType.SUBTITLES -> {
+                    val subtitleTracks = remember(currentTracks) {
+                        extractTrackChoices(currentTracks, C.TRACK_TYPE_TEXT)
+                    }
+                    TrackSelectionSheetContent(
+                        title = "Subtitle Track",
+                        tracks = subtitleTracks,
+                        includeDisableOption = true,
+                        onSelectTrack = { choice ->
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setOverrideForType(
+                                    TrackSelectionOverride(
+                                        choice.group.mediaTrackGroup,
+                                        listOf(choice.trackIndex)
+                                    )
+                                )
+                                .build()
+                            activeSheet = null
+                        },
+                        onDisableTrackType = {
+                            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .build()
+                            activeSheet = null
+                        }
+                    )
+                }
+
+                PlayerSheetType.SPEED -> {
+                    val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Playback Speed",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        speeds.forEach { speed ->
+                            val selected = playbackSpeed == speed
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        playbackSpeed = speed
+                                        exoPlayer.setPlaybackSpeed(speed)
+                                        activeSheet = null
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${speed}x",
+                                    style = NyxTextStyles.TabularMono.copy(
+                                        color = if (selected) ElectricCyan else TextWhite
+                                    )
+                                )
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        tint = ElectricCyan
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
+                }
+
+                null -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun CinemaGlassPill(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = GlassPillBg.copy(alpha = 0.78f),
+        border = BorderStroke(1.dp, GlassBorder)
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun CinemaGlassCircleButton(
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = GlassPillBg.copy(alpha = 0.78f),
+        border = BorderStroke(1.dp, GlassBorder),
+        modifier = Modifier.size(40.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun TelemetryPill(
+    isLocal: Boolean,
+    speedMb: Double,
+    bufferedLabel: String
+) {
+    CinemaGlassPill {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (isLocal) EmeraldHealthy else ElectricCyan)
+            )
+            if (isLocal) {
+                Text(
+                    text = "LOCAL",
+                    style = NyxTextStyles.TabularMono.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = EmeraldHealthy
+                    )
+                )
+            } else {
+                Text(
+                    text = String.format(Locale.US, "%.1f MB/s", speedMb),
+                    style = NyxTextStyles.TabularMono.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = ElectricCyan
+                    )
+                )
+                Text(text = "•", color = GlassBorder)
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(EmeraldHealthy)
+                )
+                Text(
+                    text = bufferedLabel,
+                    style = NyxTextStyles.TabularMono.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = EmeraldHealthy
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EdgeVerticalSliderPill(
+    isBrightness: Boolean,
+    fraction: Float,
+    showPercent: Boolean
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = GlassPillBg.copy(alpha = 0.75f),
+        border = BorderStroke(1.dp, GlassBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = if (isBrightness) {
+                    Icons.Default.Brightness6
+                } else {
+                    Icons.AutoMirrored.Filled.VolumeUp
+                },
+                contentDescription = null,
+                tint = if (isBrightness) TextWhite else ElectricCyan,
+                modifier = Modifier.size(15.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(if (showPercent) 96.dp else 64.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(TrackSlate),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(fraction.coerceIn(0.05f, 1f))
+                        .clip(RoundedCornerShape(50))
+                        .background(if (isBrightness) TextWhite else ElectricCyan)
+                )
+            }
+            if (showPercent) {
+                Text(
+                    text = "${(fraction * 100).toInt()}%",
+                    style = NyxTextStyles.TabularMono.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = TextMuted
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransportCluster(
+    isPlaying: Boolean,
+    onRewind: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onForward: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        Surface(
+            onClick = onRewind,
+            shape = CircleShape,
+            color = GlassPillBg.copy(alpha = 0.75f),
+            border = BorderStroke(1.dp, GlassBorder),
+            modifier = Modifier.size(44.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Replay10,
+                    contentDescription = "Rewind 10s",
+                    tint = TextWhite,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        Surface(
+            onClick = onTogglePlay,
+            shape = CircleShape,
+            color = GlassPillBg.copy(alpha = 0.85f),
+            border = BorderStroke(1.5.dp, ElectricCyan.copy(alpha = 0.65f)),
+            modifier = Modifier
+                .size(64.dp)
+                .shadow(20.dp, CircleShape, ambientColor = ElectricCyan)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause" else "Play",
+                    tint = ElectricCyan,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+        }
+
+        Surface(
+            onClick = onForward,
+            shape = CircleShape,
+            color = GlassPillBg.copy(alpha = 0.75f),
+            border = BorderStroke(1.dp, GlassBorder),
+            modifier = Modifier.size(44.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Forward10,
+                    contentDescription = "Forward 10s",
+                    tint = TextWhite,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScrubberAndTimestamps(
+    currentPositionMs: Long,
+    durationMs: Long,
+    playFraction: Float,
+    bufferFraction: Float,
+    isScrubbing: Boolean,
+    scrubFraction: Float,
+    onScrubStart: (Float) -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubEnd: (Float) -> Unit
+) {
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val shownPosMs = if (isScrubbing) (scrubFraction * safeDuration).toLong() else currentPositionMs
+    val remainingMs = (durationMs - shownPosMs).coerceAtLeast(0L)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (isScrubbing) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                CinemaGlassPill(
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Text(
+                        text = formatDurationMs(shownPosMs),
+                        style = NyxTextStyles.TabularMono.copy(
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            color = ElectricCyan
+                        ),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+
+        DualLayerScrubBar(
+            playFraction = playFraction,
+            bufferFraction = bufferFraction,
+            onScrubStart = onScrubStart,
+            onScrubChange = onScrubChange,
+            onScrubEnd = onScrubEnd
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatDurationMs(shownPosMs),
+                style = NyxTextStyles.TabularMono.copy(
+                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TextWhite
+                )
+            )
+            Text(
+                text = "-${formatDurationMs(remainingMs)} / ${formatDurationMs(durationMs)}",
+                style = NyxTextStyles.TabularMono.copy(
+                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                    color = TextMuted
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerChipsRow(
+    playbackSpeed: Float,
+    aspectMode: AspectMode,
+    verboseLabels: Boolean,
+    onAudioClick: () -> Unit,
+    onSubtitleClick: () -> Unit,
+    onSpeedClick: () -> Unit,
+    onAspectClick: () -> Unit,
+    onPipClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        HudChip(
+            icon = Icons.Default.GraphicEq,
+            iconTint = ElectricCyan,
+            label = if (verboseLabels) "Audio" else "Audio",
+            onClick = onAudioClick
+        )
+        HudChip(
+            icon = Icons.Default.Subtitles,
+            iconTint = SoftViolet,
+            label = "Subtitles",
+            onClick = onSubtitleClick
+        )
+        HudChip(
+            icon = Icons.Default.Speed,
+            iconTint = EmeraldHealthy,
+            label = if (verboseLabels) "Speed (${playbackSpeed}x)" else "${playbackSpeed}x",
+            onClick = onSpeedClick
+        )
+        HudChip(
+            icon = Icons.Default.AspectRatio,
+            iconTint = TextMuted,
+            label = if (verboseLabels) "Aspect Ratio (${aspectMode.label})" else aspectMode.label,
+            onClick = onAspectClick
+        )
+        CinemaGlassPill(
+            modifier = Modifier
+                .size(34.dp)
+                .clickable(onClick = onPipClick)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.PictureInPictureAlt,
+                    contentDescription = "Picture-in-Picture",
+                    tint = TextWhite,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HudChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: Color,
+    label: String,
+    onClick: () -> Unit
+) {
+    CinemaGlassPill(
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = TextWhite
+            )
+        }
+    }
+}
+
+@Composable
+private fun DualLayerScrubBar(
+    playFraction: Float,
+    bufferFraction: Float,
+    onScrubStart: (Float) -> Unit,
+    onScrubChange: (Float) -> Unit,
+    onScrubEnd: (Float) -> Unit
+) {
+    var widthPx by remember { mutableFloatStateOf(1f) }
+    var activeFraction by remember { mutableFloatStateOf(playFraction) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val frac = (offset.x / widthPx).coerceIn(0f, 1f)
+                    onScrubEnd(frac)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val frac = (offset.x / widthPx).coerceIn(0f, 1f)
+                        activeFraction = frac
+                        onScrubStart(frac)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val frac = (change.position.x / widthPx).coerceIn(0f, 1f)
+                        activeFraction = frac
+                        onScrubChange(frac)
+                    },
+                    onDragEnd = { onScrubEnd(activeFraction) },
+                    onDragCancel = { onScrubEnd(activeFraction) }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+        ) {
+            val trackHeight = 6.dp.toPx()
+            val centerY = size.height / 2f
+            val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+
+            drawRoundRect(
+                color = TrackSlate,
+                topLeft = Offset(0f, centerY - trackHeight / 2f),
+                size = Size(size.width, trackHeight),
+                cornerRadius = corner
+            )
+
+            val bufW = size.width * bufferFraction.coerceIn(0f, 1f)
+            if (bufW > 0f) {
+                drawRoundRect(
+                    color = SoftViolet.copy(alpha = 0.55f),
+                    topLeft = Offset(0f, centerY - trackHeight / 2f),
+                    size = Size(bufW, trackHeight),
+                    cornerRadius = corner
+                )
+            }
+
+            val playW = size.width * playFraction.coerceIn(0f, 1f)
+            if (playW > 0f) {
+                drawRoundRect(
+                    color = ElectricCyan,
+                    topLeft = Offset(0f, centerY - trackHeight / 2f),
+                    size = Size(playW, trackHeight),
+                    cornerRadius = corner
+                )
+            }
+
+            drawCircle(
+                color = ElectricCyan.copy(alpha = 0.28f),
+                radius = 11.dp.toPx(),
+                center = Offset(playW, centerY)
+            )
+            drawCircle(
+                color = ElectricCyan,
+                radius = 6.5.dp.toPx(),
+                center = Offset(playW, centerY)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrackSelectionSheetContent(
+    title: String,
+    tracks: List<TrackChoice>,
+    includeDisableOption: Boolean,
+    onSelectTrack: (TrackChoice) -> Unit,
+    onDisableTrackType: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        if (includeDisableOption) {
+            val noneSelected = tracks.none { it.isSelected }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onDisableTrackType)
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Off", color = if (noneSelected) ElectricCyan else TextWhite)
+                if (noneSelected) {
+                    Icon(Icons.Default.Check, contentDescription = null, tint = ElectricCyan)
+                }
+            }
+        }
+        if (tracks.isEmpty()) {
+            Text(
+                text = "No tracks detected yet.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextMuted,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        } else {
+            tracks.forEach { choice ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectTrack(choice) }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = choice.label,
+                        color = if (choice.isSelected) ElectricCyan else TextWhite
+                    )
+                    if (choice.isSelected) {
+                        Icon(Icons.Default.Check, contentDescription = null, tint = ElectricCyan)
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+private fun enterPipMode(activity: Activity?) {
+    if (activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .build()
+        activity.enterPictureInPictureMode(params)
+    }
+}
+
+private fun extractTrackChoices(tracks: Tracks, trackType: Int): List<TrackChoice> {
+    val result = mutableListOf<TrackChoice>()
+    var counter = 1
+    for (group in tracks.groups) {
+        if (group.type != trackType) continue
+        for (i in 0 until group.length) {
+            if (!group.isTrackSupported(i)) continue
+            val format = group.getTrackFormat(i)
+            val lang = format.language?.takeIf { it.isNotBlank() && it != "und" }
+            val label = buildString {
+                append(format.label ?: "Track $counter")
+                if (lang != null) append(" (${lang.uppercase(Locale.US)})")
+            }
+            result.add(
+                TrackChoice(
+                    group = group,
+                    trackIndex = i,
+                    label = label,
+                    isSelected = group.isTrackSelected(i)
+                )
+            )
+            counter++
+        }
+    }
+    return result
+}
+
+private fun findCompletedMediaUri(context: Context, fileName: String): Uri? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val projection = arrayOf(MediaStore.Downloads._ID)
+        val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ?"
+        val args = arrayOf(fileName)
+        context.contentResolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            projection,
+            selection,
+            args,
+            "${MediaStore.Downloads.DATE_ADDED} DESC"
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val id = cursor.getLong(0)
+                return ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+            }
+        }
+        return null
+    } else {
+        @Suppress("DEPRECATION")
+        val file = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "NyxPlayer/$fileName"
+        )
+        return if (file.exists()) Uri.fromFile(file) else null
+    }
+}
+
+internal fun formatDurationMs(ms: Long): String {
+    val totalSeconds = (ms / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}

@@ -1,0 +1,95 @@
+package com.nyxplayer.app
+
+import android.app.Application
+import androidx.media3.exoplayer.ExoPlayer
+import com.nyxplayer.app.data.CredentialsRepository
+import com.nyxplayer.app.data.UserCredentials
+import com.nyxplayer.app.download.ChunkDownloadManager
+import com.nyxplayer.app.download.DownloadForegroundService
+import com.nyxplayer.app.download.DownloadStatus
+import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import com.nyxplayer.app.tdlib.TdlibManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+
+class NyxApplication : Application() {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    lateinit var credentialsRepository: CredentialsRepository
+        private set
+
+    lateinit var tdlibManager: TdlibManager
+        private set
+
+    lateinit var chunkDownloadManager: ChunkDownloadManager
+        private set
+
+    @Volatile
+    private var activePlayer: ExoPlayer? = null
+
+    fun registerActivePlayer(player: ExoPlayer) {
+        activePlayer = player
+    }
+
+    fun unregisterActivePlayer(player: ExoPlayer) {
+        if (activePlayer === player) {
+            activePlayer = null
+        }
+    }
+
+    fun stopActivePlayer() {
+        val player = activePlayer ?: return
+        activePlayer = null
+        runCatching {
+            player.stop()
+            player.release()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        credentialsRepository = CredentialsRepository(this)
+        tdlibManager = TdlibManager(this)
+        chunkDownloadManager = ChunkDownloadManager(this, tdlibManager)
+
+        credentialsRepository.credentialsFlow
+            .distinctUntilChanged()
+            .onEach { credentials ->
+                tdlibManager.startOrRestart(credentials)
+            }
+            .launchIn(appScope)
+
+        tdlibManager.mediaItems
+            .onEach { items ->
+                chunkDownloadManager.restoreCheckpoints(items)
+            }
+            .launchIn(appScope)
+    }
+
+    fun startOrResumeDownload(item: ForwardedMediaItem) {
+        chunkDownloadManager.startOrResume(item)
+        val status = chunkDownloadManager.downloads.value[item.itemKey]?.status
+        if (status !is DownloadStatus.Error && status !is DownloadStatus.Completed) {
+            DownloadForegroundService.start(this)
+        }
+    }
+
+    fun pauseDownload(itemKey: String) {
+        chunkDownloadManager.pause(itemKey)
+    }
+
+    suspend fun saveAndConnect(credentials: UserCredentials) {
+        credentialsRepository.saveCredentials(credentials)
+        tdlibManager.startOrRestart(credentials, wipeDatabase = true)
+    }
+
+    suspend fun resetCredentials() {
+        credentialsRepository.clearCredentials()
+        tdlibManager.disconnectAndClear()
+    }
+}

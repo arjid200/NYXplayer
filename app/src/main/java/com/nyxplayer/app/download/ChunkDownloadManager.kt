@@ -1,0 +1,551 @@
+package com.nyxplayer.app.download
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.provider.MediaStore
+import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import com.nyxplayer.app.tdlib.TdException
+import com.nyxplayer.app.tdlib.TdlibManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.drinkless.tdlib.TdApi
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.StringReader
+import java.io.StringWriter
+import java.util.Properties
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.exp
+import kotlin.math.min
+
+sealed interface DownloadStatus {
+    data object Idle : DownloadStatus
+    data object Downloading : DownloadStatus
+    data object Paused : DownloadStatus
+    data class FloodWait(val resumeAtEpochMs: Long) : DownloadStatus
+    data class Completed(val savedLocation: String) : DownloadStatus
+    data class Error(val message: String) : DownloadStatus
+}
+
+data class DownloadTaskState(
+    val itemKey: String,
+    val item: ForwardedMediaItem,
+    val status: DownloadStatus = DownloadStatus.Idle,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = item.fileSize,
+    val speedBytesPerSec: Long = 0L
+) {
+    val progress: Float
+        get() = if (totalBytes > 0L) {
+            (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+}
+
+data class DownloadMeta(
+    val fileSize: Long,
+    val fileName: String,
+    val mimeType: String,
+    val downloadedBytes: Long
+)
+
+class ChunkDownloadManager private constructor(
+    private val appContext: Context?,
+    private val tdlibManager: TdlibManager?,
+    private val workDirOverride: File?
+) {
+    constructor(context: Context, tdlibManager: TdlibManager) : this(
+        appContext = context.applicationContext,
+        tdlibManager = tdlibManager,
+        workDirOverride = null
+    )
+
+    internal constructor(workDir: File) : this(
+        appContext = null,
+        tdlibManager = null,
+        workDirOverride = workDir
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val workDir: File
+        get() = (workDirOverride ?: File(requireNotNull(appContext).cacheDir, "nyx_downloads"))
+            .apply { mkdirs() }
+
+    private val _downloads = MutableStateFlow<Map<String, DownloadTaskState>>(emptyMap())
+    val downloads: StateFlow<Map<String, DownloadTaskState>> = _downloads.asStateFlow()
+
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val globalFloodWaitUntilMs = AtomicLong(0L)
+
+    fun startOrResume(item: ForwardedMediaItem) {
+        val key = item.itemKey
+        if (activeJobs[key]?.isActive == true) return
+
+        val existing = _downloads.value[key]
+        if (existing?.status is DownloadStatus.Completed) return
+
+        val context = requireNotNull(appContext)
+        val availableBytes = StatFs(context.filesDir.absolutePath).availableBytes
+        if (!hasEnoughStorage(availableBytes, item.fileSize)) {
+            val required = requiredStorageBytes(item.fileSize)
+            updateTask(key, item) {
+                it.copy(
+                    status = DownloadStatus.Error(
+                        "Insufficient storage: need ${formatBytes(required)}, available ${formatBytes(availableBytes)}"
+                    ),
+                    speedBytesPerSec = 0L
+                )
+            }
+            return
+        }
+
+        val job = scope.launch {
+            runDownload(item)
+        }
+        activeJobs[key] = job
+        job.invokeOnCompletion {
+            activeJobs.remove(key)
+        }
+    }
+
+    fun pause(itemKey: String) {
+        activeJobs.remove(itemKey)?.cancel()
+        val state = _downloads.value[itemKey] ?: return
+        if (state.status is DownloadStatus.Downloading || state.status is DownloadStatus.FloodWait) {
+            writeMeta(
+                metaFileFor(itemKey),
+                DownloadMeta(
+                    fileSize = state.totalBytes,
+                    fileName = state.item.fileName,
+                    mimeType = state.item.mimeType,
+                    downloadedBytes = state.downloadedBytes
+                )
+            )
+            tdlibManager?.let { manager ->
+                scope.launch {
+                    manager.sendRequest(TdApi.CancelDownloadFile(state.item.fileId, false))
+                }
+            }
+            _downloads.update { current ->
+                val existing = current[itemKey] ?: return@update current
+                current + (itemKey to existing.copy(status = DownloadStatus.Paused, speedBytesPerSec = 0L))
+            }
+        }
+    }
+
+    fun pauseAllDownloads() {
+        val keys = (activeJobs.keys().toList() + _downloads.value.keys).distinct()
+        keys.forEach { pause(it) }
+    }
+
+    fun pauseAll() {
+        pauseAllDownloads()
+    }
+
+    internal fun seedActiveDownloadForTest(item: ForwardedMediaItem, downloadedBytes: Long) {
+        _downloads.update { current ->
+            current + (
+                item.itemKey to DownloadTaskState(
+                    itemKey = item.itemKey,
+                    item = item,
+                    status = DownloadStatus.Downloading,
+                    downloadedBytes = downloadedBytes,
+                    totalBytes = item.fileSize,
+                    speedBytesPerSec = 5_000_000L
+                )
+            )
+        }
+    }
+
+    fun restoreCheckpoints(items: List<ForwardedMediaItem>) {
+        if (items.isEmpty()) return
+        val itemMap = items.associateBy { it.itemKey }
+        _downloads.update { current ->
+            val updated = current.toMutableMap()
+            for ((key, item) in itemMap) {
+                if (updated.containsKey(key)) continue
+                val metaFile = metaFileFor(key)
+                if (metaFile.exists()) {
+                    val meta = readMeta(metaFile) ?: continue
+                    updated[key] = DownloadTaskState(
+                        itemKey = key,
+                        item = item,
+                        status = DownloadStatus.Paused,
+                        downloadedBytes = meta.downloadedBytes.coerceIn(0L, item.fileSize),
+                        totalBytes = item.fileSize
+                    )
+                }
+            }
+            updated
+        }
+    }
+
+    private suspend fun runDownload(initialItem: ForwardedMediaItem) {
+        val manager = requireNotNull(tdlibManager)
+        val key = initialItem.itemKey
+        val metaFile = metaFileFor(key)
+        val existingMeta = if (metaFile.exists()) readMeta(metaFile) else null
+
+        val currentFileId = AtomicInteger(initialItem.fileId)
+        val currentOffset = AtomicLong(
+            existingMeta?.downloadedBytes?.coerceIn(0L, initialItem.fileSize) ?: 0L
+        )
+        val lastProgressAtMs = AtomicLong(System.currentTimeMillis())
+
+        updateTask(key, initialItem) {
+            it.copy(
+                status = DownloadStatus.Downloading,
+                downloadedBytes = currentOffset.get(),
+                totalBytes = initialItem.fileSize,
+                speedBytesPerSec = 0L
+            )
+        }
+
+        try {
+            var completedFile: TdApi.File? = null
+
+            while (completedFile == null) {
+                awaitGlobalFloodWaitIfNeeded(key, initialItem)
+
+                val fid = currentFileId.get()
+                val startOffset = currentOffset.get()
+                val triggerResult = manager.sendRequest(
+                    TdApi.DownloadFile(fid, DOWNLOAD_PRIORITY, startOffset, 0L, false)
+                )
+
+                if (triggerResult.isFailure) {
+                    val throwable = triggerResult.exceptionOrNull()!!
+                    if (throwable is TdException) {
+                        when {
+                            throwable.code == 429 -> {
+                                val waitSec = parseFloodWaitSeconds(throwable.message) ?: 5L
+                                triggerGlobalFloodWait(waitSec)
+                                continue
+                            }
+                            throwable.code == 400 &&
+                                throwable.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true) -> {
+                                val refreshed = manager.refreshFileReference(
+                                    initialItem.chatId,
+                                    initialItem.messageId
+                                )
+                                if (refreshed != null) {
+                                    currentFileId.set(refreshed)
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                    throw throwable
+                }
+                val initialFile = triggerResult.getOrThrow()
+
+                if (isFileCompleted(initialFile)) {
+                    completedFile = initialFile
+                    break
+                }
+
+                var emaSpeed = 0.0
+                var lastSampleBytes = currentOffset.get()
+                var lastSampleTimeMs = System.currentTimeMillis()
+                var lastMetaSavedBytes = lastSampleBytes
+
+                coroutineScope {
+                    val watchdogJob = launch {
+                        while (true) {
+                            delay(WATCHDOG_POLL_MS)
+                            val now = System.currentTimeMillis()
+                            if (now < globalFloodWaitUntilMs.get()) continue
+                            if (now - lastProgressAtMs.get() >= STALL_TIMEOUT_MS) {
+                                val activeFid = currentFileId.get()
+                                manager.sendRequest(TdApi.CancelDownloadFile(activeFid, false))
+                                manager.sendRequest(
+                                    TdApi.DownloadFile(
+                                        activeFid,
+                                        DOWNLOAD_PRIORITY,
+                                        currentOffset.get(),
+                                        0L,
+                                        false
+                                    )
+                                )
+                                lastProgressAtMs.set(System.currentTimeMillis())
+                            }
+                        }
+                    }
+
+                    try {
+                        completedFile = manager.fileUpdates
+                            .filter { it.id == fid }
+                            .filter { file ->
+                                val downloaded = computeReportedDownloadedBytes(file, initialItem.fileSize)
+                                val prev = currentOffset.get()
+                                if (downloaded > prev) {
+                                    currentOffset.set(downloaded)
+                                    lastProgressAtMs.set(System.currentTimeMillis())
+                                }
+
+                                val now = System.currentTimeMillis()
+                                val dtMs = now - lastSampleTimeMs
+                                if (dtMs >= SPEED_SAMPLE_INTERVAL_MS) {
+                                    val deltaBytes = (downloaded - lastSampleBytes).coerceAtLeast(0L)
+                                    emaSpeed = computeEmaSpeed(
+                                        previousEmaBytesPerSec = emaSpeed,
+                                        deltaBytes = deltaBytes,
+                                        elapsedMs = dtMs
+                                    )
+                                    lastSampleBytes = downloaded
+                                    lastSampleTimeMs = now
+
+                                    if (downloaded - lastMetaSavedBytes >= META_CHECKPOINT_INTERVAL_BYTES) {
+                                        writeMeta(
+                                            metaFile,
+                                            DownloadMeta(
+                                                fileSize = initialItem.fileSize,
+                                                fileName = initialItem.fileName,
+                                                mimeType = initialItem.mimeType,
+                                                downloadedBytes = downloaded
+                                            )
+                                        )
+                                        lastMetaSavedBytes = downloaded
+                                    }
+
+                                    updateTask(key, initialItem) {
+                                        it.copy(
+                                            status = DownloadStatus.Downloading,
+                                            downloadedBytes = downloaded,
+                                            speedBytesPerSec = emaSpeed.toLong()
+                                        )
+                                    }
+                                }
+
+                                isFileCompleted(file)
+                            }
+                            .first()
+                    } finally {
+                        watchdogJob.cancel()
+                    }
+                }
+            }
+
+            val finalFile = completedFile ?: error("Download did not complete")
+            val sourcePath = finalFile.local?.path.orEmpty()
+            val sourceFile = File(sourcePath)
+            if (sourcePath.isBlank() || !sourceFile.exists()) {
+                error("TDLib local file missing at completion")
+            }
+
+            val publishedLocation = publishToDownloads(sourceFile, initialItem)
+            metaFile.delete()
+            manager.sendRequest(TdApi.DeleteFile(finalFile.id))
+
+            updateTask(key, initialItem) {
+                it.copy(
+                    status = DownloadStatus.Completed(publishedLocation),
+                    downloadedBytes = initialItem.fileSize,
+                    speedBytesPerSec = 0L
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            updateTask(key, initialItem) {
+                it.copy(
+                    status = DownloadStatus.Error(e.message ?: "Download failed"),
+                    speedBytesPerSec = 0L
+                )
+            }
+        }
+    }
+
+    private fun isFileCompleted(file: TdApi.File): Boolean {
+        val local = file.local ?: return false
+        return local.isDownloadingCompleted && local.path.isNotBlank()
+    }
+
+    private fun computeReportedDownloadedBytes(file: TdApi.File, totalSize: Long): Long {
+        val local = file.local ?: return 0L
+        if (local.isDownloadingCompleted) return totalSize
+        val prefixEnd = local.downloadOffset + local.downloadedPrefixSize
+        return maxOf(prefixEnd, local.downloadedSize).coerceIn(0L, totalSize)
+    }
+
+    private fun triggerGlobalFloodWait(waitSeconds: Long) {
+        val resumeAt = System.currentTimeMillis() + (waitSeconds + 1L) * 1000L
+        globalFloodWaitUntilMs.updateAndGet { prev -> maxOf(prev, resumeAt) }
+    }
+
+    private suspend fun awaitGlobalFloodWaitIfNeeded(itemKey: String, item: ForwardedMediaItem) {
+        while (true) {
+            val resumeAt = globalFloodWaitUntilMs.get()
+            val remaining = resumeAt - System.currentTimeMillis()
+            if (remaining <= 0L) break
+
+            updateTask(itemKey, item) {
+                it.copy(
+                    status = DownloadStatus.FloodWait(resumeAt),
+                    speedBytesPerSec = 0L
+                )
+            }
+            delay(min(remaining, 1_000L))
+        }
+        updateTask(itemKey, item) {
+            if (it.status is DownloadStatus.FloodWait) {
+                it.copy(status = DownloadStatus.Downloading)
+            } else {
+                it
+            }
+        }
+    }
+
+    private fun publishToDownloads(sourceFile: File, item: ForwardedMediaItem): String {
+        val resolver = requireNotNull(appContext).contentResolver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, item.fileName)
+                put(MediaStore.Downloads.MIME_TYPE, item.mimeType)
+                put(
+                    MediaStore.Downloads.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_DOWNLOADS}/NyxPlayer"
+                )
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Failed to create MediaStore entry for ${item.fileName}")
+
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out, bufferSize = 256 * 1024)
+                }
+            } ?: throw IllegalStateException("Failed to open output stream for $uri")
+
+            val publishValues = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            resolver.update(uri, publishValues, null, null)
+            return "Downloads/NyxPlayer/${item.fileName}"
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "NyxPlayer"
+            ).apply { mkdirs() }
+            val dest = File(dir, item.fileName)
+            FileInputStream(sourceFile).use { input ->
+                FileOutputStream(dest).use { out ->
+                    input.copyTo(out, bufferSize = 256 * 1024)
+                }
+            }
+            return dest.absolutePath
+        }
+    }
+
+    private fun updateTask(
+        key: String,
+        item: ForwardedMediaItem,
+        transform: (DownloadTaskState) -> DownloadTaskState
+    ) {
+        _downloads.update { current ->
+            val existing = current[key] ?: DownloadTaskState(itemKey = key, item = item)
+            current + (key to transform(existing))
+        }
+    }
+
+    private fun metaFileFor(key: String): File = File(workDir, "$key.meta")
+
+    companion object {
+        private const val DOWNLOAD_PRIORITY = 32
+        private const val WATCHDOG_POLL_MS = 5_000L
+        private const val STALL_TIMEOUT_MS = 30_000L
+        private const val SPEED_SAMPLE_INTERVAL_MS = 250L
+        private const val EMA_WINDOW_SECONDS = 2.0
+        private const val META_CHECKPOINT_INTERVAL_BYTES = 2L * 1024L * 1024L
+
+        private val FLOOD_WAIT_REGEX = Regex("(?:FLOOD_WAIT_|retry after )(\\d+)", RegexOption.IGNORE_CASE)
+
+        internal fun parseFloodWaitSeconds(message: String): Long? {
+            return FLOOD_WAIT_REGEX.find(message)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        }
+
+        internal fun requiredStorageBytes(fileSize: Long): Long {
+            return (fileSize.toDouble() * 1.2).toLong()
+        }
+
+        internal fun hasEnoughStorage(availableBytes: Long, fileSize: Long): Boolean {
+            return availableBytes >= requiredStorageBytes(fileSize)
+        }
+
+        internal fun computeEmaSpeed(
+            previousEmaBytesPerSec: Double,
+            deltaBytes: Long,
+            elapsedMs: Long
+        ): Double {
+            if (elapsedMs <= 0L) return previousEmaBytesPerSec
+            val dtSeconds = elapsedMs / 1000.0
+            val instantRate = deltaBytes.toDouble() / dtSeconds
+            if (previousEmaBytesPerSec <= 0.0) return instantRate
+            val alpha = 1.0 - exp(-dtSeconds / EMA_WINDOW_SECONDS)
+            return alpha * instantRate + (1.0 - alpha) * previousEmaBytesPerSec
+        }
+
+        internal fun writeMeta(file: File, meta: DownloadMeta) {
+            val props = Properties().apply {
+                setProperty("fileSize", meta.fileSize.toString())
+                setProperty("fileName", meta.fileName)
+                setProperty("mimeType", meta.mimeType)
+                setProperty("downloadedBytes", meta.downloadedBytes.toString())
+            }
+            val content = StringWriter().use { writer ->
+                props.store(writer, null)
+                writer.toString()
+            }
+            file.writeText(content)
+        }
+
+        internal fun readMeta(file: File): DownloadMeta? {
+            return try {
+                val props = Properties().apply {
+                    load(StringReader(file.readText()))
+                }
+                val fileSize = props.getProperty("fileSize")?.toLongOrNull() ?: return null
+                val fileName = props.getProperty("fileName") ?: return null
+                val mimeType = props.getProperty("mimeType") ?: "application/octet-stream"
+                val downloadedBytes = props.getProperty("downloadedBytes")?.toLongOrNull() ?: 0L
+                DownloadMeta(fileSize, fileName, mimeType, downloadedBytes)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        internal fun formatBytes(bytes: Long): String {
+            if (bytes <= 0L) return "0 B"
+            val kb = 1024.0
+            val mb = kb * 1024.0
+            val gb = mb * 1024.0
+            return when {
+                bytes >= gb -> String.format(java.util.Locale.US, "%.2f GB", bytes / gb)
+                bytes >= mb -> String.format(java.util.Locale.US, "%.1f MB", bytes / mb)
+                bytes >= kb -> String.format(java.util.Locale.US, "%.0f KB", bytes / kb)
+                else -> "$bytes B"
+            }
+        }
+    }
+}

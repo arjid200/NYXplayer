@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="nyxGrad" x1="70" y1="250" x2="657" y2="250" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C5CFF"/>
+      <stop offset="45%" stop-color="#2E7BFF"/>
+      <stop offset="100%" stop-color="#00E5FF"/>
+    </linearGradient>
+    <linearGradient id="slashGrad" x1="275" y1="156" x2="494" y2="378" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7FBFF"/>
+      <stop offset="100%" stop-color="#DCF7FF"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 1:1 Square App Icon Background -->
+  <rect width="512" height="512" rx="112" fill="#0A0B0F"/>
+
+  <!-- Centered Emblem with Adaptive Icon Safe-Zone Padding -->
+  <g transform="translate(256, 256) scale(0.604) translate(-364.5, -244.5)">
+    <!-- Top Speed Streak -->
+    <path
+      d="M 139.5 153
+         H 206
+         C 211 153 215 155.5 218 160
+         L 235 186
+         H 139.5
+         A 16.5 16.5 0 0 1 139.5 153 Z"
+      fill="url(#nyxGrad)"
+    />
+
+    <!-- Middle Speed Streak -->
+    <path
+      d="M 89 211
+         H 218
+         C 221 211 224 212.5 226 215
+         L 237 229
+         C 238.5 230.8 238.5 233.2 237 235
+         L 226 247
+         C 224 248.5 221 249.5 218 249.5
+         H 89
+         A 19.25 19.25 0 0 1 89 211 Z"
+      fill="url(#nyxGrad)"
+    />
+
+    <!-- Bottom Speed Streak -->
+    <path
+      d="M 129.5 272
+         H 212
+         C 216 272 220 273.8 222.5 277
+         L 232 289
+         C 233.5 291 233.5 293.5 232 295.5
+         L 221 307
+         C 218.5 309 215.5 310 212 310
+         H 129.5
+         A 19 19 0 0 1 129.5 272 Z"
+      fill="url(#nyxGrad)"
+    />
+
+    <!-- Main Fused "N" + Forward Play Triangle -->
+    <path
+      d="M 254 102
+         C 254 66 296 52 321 76
+         L 439 191
+         V 131
+         C 439 99 473 84 497 101
+         L 647 210
+         C 662 221 662 245 647 256
+         L 531 341
+         V 392
+         C 531 424 493 438 472 414
+         L 354 283
+         V 378
+         C 354 410 318 429 288 424
+         C 268 420 254 404 254 384
+         Z"
+      fill="url(#nyxGrad)"
+    />
+
+    <!-- Crisp Straight Diagonal Slash -->
+    <path
+      d="M 281 160
+         C 288 153 299 154 306 161
+         L 469 339
+         C 479 350 487 363 494 378
+         C 476 377 461 371 450 360
+         L 280 185
+         C 273 178 274 167 281 160 Z"
+      fill="url(#slashGrad)"
+    />
+  </g>
+</svg>
