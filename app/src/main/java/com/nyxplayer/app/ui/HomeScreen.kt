@@ -48,7 +48,6 @@ import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
 import com.nyxplayer.app.storage.LocalMediaFile
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -140,7 +139,6 @@ fun HomeScreen(
         mutableStateOf(isIgnoringBatteryOptimizations(context))
     }
     var selectedFilter by rememberSaveable { mutableStateOf(CatalogFilter.ALL) }
-    var showShareSheet by rememberSaveable { mutableStateOf(false) }
     var selectedDetailsEntryKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     DisposableEffect(lifecycleOwner) {
@@ -204,40 +202,21 @@ fun HomeScreen(
                     }
                 },
                 actions = {
-                    Row(
-                        modifier = Modifier.padding(end = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = CinemaCardBg,
+                        border = BorderStroke(1.dp, CinemaHairline),
+                        modifier = Modifier
+                            .padding(end = 12.dp)
+                            .size(36.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = CinemaCardBg,
-                            border = BorderStroke(1.dp, CinemaHairline),
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            IconButton(onClick = { showShareSheet = true }) {
-                                Icon(
-                                    imageVector = Icons.Default.Share,
-                                    contentDescription = "Share APK",
-                                    tint = CinemaCyan,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = CinemaCardBg,
-                            border = BorderStroke(1.dp, CinemaHairline),
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            IconButton(onClick = onOpenSettings) {
-                                Icon(
-                                    imageVector = Icons.Default.Settings,
-                                    contentDescription = "Settings",
-                                    tint = CinemaTextPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Settings",
+                                tint = CinemaTextPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -558,10 +537,6 @@ fun HomeScreen(
                 }
             }
         }
-    }
-
-    if (showShareSheet) {
-        ShareGuideSheet(onDismiss = { showShareSheet = false })
     }
 
     if (selectedDetailsEntry != null) {
