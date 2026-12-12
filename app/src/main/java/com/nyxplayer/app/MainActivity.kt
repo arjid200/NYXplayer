@@ -375,9 +375,13 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onPauseDownload = { itemKey -> app.pauseDownload(itemKey) },
+                                onCancelDownload = { itemKey -> app.chunkDownloadManager.cancelDownload(itemKey) },
                                 onEnqueueBatch = { items -> app.enqueueOrderedBatch(items) },
                                 onPauseQueue = { app.pauseAllDownloads() },
                                 onCancelQueue = { app.cancelBatchQueue() },
+                                onRefreshSeriesMetadata = { items ->
+                                    scope.launch { app.tdlibManager.refreshSeriesMetadata(items) }
+                                },
                                 onRenameLocalFile = { uri, name -> pendingRenameTarget = uri to name },
                                 onDeleteLocalFile = { uri, name, linked ->
                                     pendingDeleteTarget = Triple(uri, name, linked)

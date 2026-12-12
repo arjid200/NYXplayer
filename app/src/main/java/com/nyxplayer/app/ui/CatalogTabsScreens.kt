@@ -282,6 +282,7 @@ fun LibraryTabScreen(
     onPlayLocalFile: (LocalMediaFile) -> Unit,
     onDeleteLocalFile: (LocalMediaFile) -> Unit,
     onPauseDownload: (String) -> Unit,
+    onCancelDownload: (String) -> Unit = {},
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
     onOpenDetail: (MediaLibraryEntry, Int?) -> Unit,
     bottomBarPadding: PaddingValues,
@@ -547,18 +548,50 @@ fun LibraryTabScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        IconButton(
-                                            onClick = {
-                                                if (isActive) onPauseDownload(item.itemKey)
-                                                else onStartOrResumeDownload(item)
-                                            },
-                                            modifier = Modifier.size(28.dp)
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                imageVector = if (isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                contentDescription = if (isActive) "Pause" else "Resume",
-                                                tint = AppleTvColors.TextPrimary
-                                            )
+                                            if (isActive && task.speedBytesPerSec > 0L) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = AppleTvColors.CyanAccent.copy(alpha = 0.16f)
+                                                ) {
+                                                    Text(
+                                                        text = "${formatFileSize(task.speedBytesPerSec)}/s",
+                                                        style = NyxTextStyles.TabularMono.copy(
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = AppleTvColors.CyanAccent
+                                                        ),
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (isActive) onPauseDownload(item.itemKey)
+                                                    else onStartOrResumeDownload(item)
+                                                },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                    contentDescription = if (isActive) "Pause" else "Resume",
+                                                    tint = AppleTvColors.TextPrimary
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onCancelDownload(item.itemKey) },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Cancel",
+                                                    tint = AppleTvColors.ErrorRed,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
                                         }
                                     }
                                     LinearProgressIndicator(
@@ -570,8 +603,21 @@ fun LibraryTabScreen(
                                             .height(3.dp)
                                             .clip(RoundedCornerShape(50))
                                     )
+                                    val pctText = String.format(java.util.Locale.US, "%.1f%%", task.progress * 100f)
+                                    val bytesText = "${formatFileSize(task.downloadedBytes)} / ${formatFileSize(item.fileSize)}"
+                                    val statusText = when (task.status) {
+                                        is DownloadStatus.Paused -> "Paused"
+                                        is DownloadStatus.Reconnecting -> "Reconnecting..."
+                                        is DownloadStatus.FloodWait -> {
+                                            val waitSec = ((task.status as DownloadStatus.FloodWait).resumeAtEpochMs - System.currentTimeMillis())
+                                                .coerceAtLeast(0L) / 1000L
+                                            "Waiting ${waitSec}s"
+                                        }
+                                        is DownloadStatus.Queued -> "Queued #${(task.status as DownloadStatus.Queued).position}"
+                                        else -> EtaFormatter.formatEta(item.fileSize, task.downloadedBytes, task.speedBytesPerSec)
+                                    }
                                     Text(
-                                        text = "${(task.progress * 100f).toInt()}% • ${EtaFormatter.formatEta(item.fileSize, task.downloadedBytes, task.speedBytesPerSec)}",
+                                        text = "$pctText • $bytesText • $statusText",
                                         style = NyxTextStyles.TabularMono.copy(
                                             fontSize = 12.sp,
                                             color = AppleTvColors.TextSecondary

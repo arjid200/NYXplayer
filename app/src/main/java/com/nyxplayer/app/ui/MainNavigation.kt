@@ -122,9 +122,11 @@ fun MainNavigation(
     onRescanLocalLibrary: () -> Unit,
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
     onPauseDownload: (String) -> Unit,
+    onCancelDownload: (String) -> Unit = {},
     onEnqueueBatch: (List<ForwardedMediaItem>) -> Unit,
     onPauseQueue: () -> Unit,
     onCancelQueue: () -> Unit,
+    onRefreshSeriesMetadata: (List<ForwardedMediaItem>) -> Unit = {},
     onRenameLocalFile: (Uri, String) -> Unit,
     onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
     onPlayMedia: (ForwardedMediaItem) -> Unit,
@@ -385,6 +387,7 @@ fun MainNavigation(
                             onDeleteLocalFile(local.mediaStoreUri, local.displayName, null)
                         },
                         onPauseDownload = onPauseDownload,
+                        onCancelDownload = onCancelDownload,
                         onStartOrResumeDownload = onStartOrResumeDownload,
                         onOpenDetail = openDetail,
                         bottomBarPadding = bottomPad
@@ -449,6 +452,7 @@ fun MainNavigation(
                     onEnqueueBatch = onEnqueueBatch,
                     onPauseQueue = onPauseQueue,
                     onCancelQueue = onCancelQueue,
+                    onRefreshSeriesMetadata = onRefreshSeriesMetadata,
                     onRenameLocalFile = onRenameLocalFile,
                     onDeleteLocalFile = onDeleteLocalFile,
                     onRescanFolder = onRescanLocalLibrary,

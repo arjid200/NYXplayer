@@ -309,6 +309,12 @@ class TdlibManager(context: Context) {
         return refreshed.fileId
     }
 
+    suspend fun refreshSeriesMetadata(items: List<ForwardedMediaItem>) {
+        for (item in items) {
+            refreshFileReference(item.chatId, item.messageId)
+        }
+    }
+
     private fun loadInitialChatHistory(credentials: UserCredentials) {
         scope.launch {
             val chats = sendRequest(TdApi.GetChats(TdApi.ChatListMain(), 20)).getOrNull() ?: return@launch

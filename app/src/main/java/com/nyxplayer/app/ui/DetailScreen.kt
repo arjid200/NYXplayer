@@ -1,6 +1,16 @@
 package com.nyxplayer.app.ui
 
 import android.net.Uri
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
+import com.nyxplayer.app.ui.theme.liquidBackdropBlur
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -84,6 +94,7 @@ fun DetailScreen(
     onEnqueueBatch: (List<ForwardedMediaItem>) -> Unit,
     onPauseQueue: () -> Unit,
     onCancelQueue: () -> Unit,
+    onRefreshSeriesMetadata: (List<ForwardedMediaItem>) -> Unit = {},
     onRenameLocalFile: (Uri, String) -> Unit,
     onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
     onRescanFolder: () -> Unit,
@@ -91,7 +102,37 @@ fun DetailScreen(
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
+    val density = LocalDensity.current
     var menuExpanded by remember { mutableStateOf(false) }
+
+    var dismissDragOffsetY by remember { mutableFloatStateOf(0f) }
+    val animatedDismissY by animateFloatAsState(
+        targetValue = dismissDragOffsetY,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "detailSwipeDownDismiss"
+    )
+
+    val seriesEntry = entry as? SeriesFolder
+    val initialSeasonIdx = remember(seriesEntry?.seriesTitle, initialSeasonNumber) {
+        if (seriesEntry == null || initialSeasonNumber == null) 0
+        else seriesEntry.seasons.indexOfFirst { it.seasonNumber == initialSeasonNumber }.coerceAtLeast(0)
+    }
+    var selectedSeasonIndex by remember(seriesEntry?.seriesTitle, initialSeasonNumber) {
+        mutableIntStateOf(initialSeasonIdx)
+    }
+    val activeSeriesSeason = seriesEntry?.seasons?.getOrNull(
+        selectedSeasonIndex.coerceIn(0, (seriesEntry.seasons.size - 1).coerceAtLeast(0))
+    )
+    val remainingInActiveSeason = activeSeriesSeason?.episodes
+        ?.map { it.item }
+        ?.filter { downloads[it.itemKey]?.status !is DownloadStatus.Completed }
+        ?: emptyList()
+    val anySeriesActive = seriesEntry?.seasons
+        ?.flatMap { it.episodes }
+        ?.any {
+            val st = downloads[it.item.itemKey]?.status
+            st is DownloadStatus.Downloading || st is DownloadStatus.Queued || st is DownloadStatus.Reconnecting
+        } == true
 
     val primaryItem: ForwardedMediaItem? = when (entry) {
         is MovieEntry -> entry.item
@@ -111,6 +152,48 @@ fun DetailScreen(
         modifier = modifier
             .fillMaxSize()
             .background(AppleTvColors.Background)
+            .graphicsLayer {
+                translationY = animatedDismissY
+                val progress = (animatedDismissY / 600f).coerceIn(0f, 0.14f)
+                val scale = 1f - progress
+                scaleX = scale
+                scaleY = scale
+            }
+            .pointerInput(scrollState) {
+                val thresholdPx = with(density) { 110.dp.toPx() }
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dragging = false
+                    var accumY = 0f
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val delta = change.positionChange()
+                            if (!dragging) {
+                                accumY += delta.y
+                                if (scrollState.value == 0 && accumY > touchSlop && kotlin.math.abs(delta.y) >= kotlin.math.abs(delta.x)) {
+                                    dragging = true
+                                } else if (scrollState.value > 0 || accumY < -touchSlop) {
+                                    break
+                                }
+                            } else if (delta.y != 0f) {
+                                change.consume()
+                                dismissDragOffsetY = (dismissDragOffsetY + delta.y).coerceAtLeast(0f)
+                            }
+                        }
+                    } finally {
+                        if (dismissDragOffsetY >= thresholdPx) {
+                            dismissDragOffsetY = 0f
+                            onBack()
+                        } else {
+                            dismissDragOffsetY = 0f
+                        }
+                    }
+                }
+            }
     ) {
         Column(
             modifier = Modifier
@@ -191,13 +274,6 @@ fun DetailScreen(
                 }
 
                 is SeriesFolder -> {
-                    val initialIndex = remember(entry.seriesTitle, initialSeasonNumber) {
-                        if (initialSeasonNumber == null) 0
-                        else entry.seasons.indexOfFirst { it.seasonNumber == initialSeasonNumber }.coerceAtLeast(0)
-                    }
-                    var selectedSeasonIndex by remember(entry.seriesTitle, initialSeasonNumber) {
-                        mutableIntStateOf(initialIndex)
-                    }
                     var seasonDropdownExpanded by remember { mutableStateOf(false) }
 
                     val selectedSeason = entry.seasons.getOrNull(
@@ -330,17 +406,33 @@ fun DetailScreen(
                                         containerColor = AppleTvColors.CardSurface
                                     ) {
                                         entry.seasons.forEachIndexed { idx, season ->
+                                            val isSelectedSeason = idx == selectedSeasonIndex
                                             DropdownMenuItem(
                                                 text = {
-                                                    Text(
-                                                        text = "Season ${season.seasonNumber} (${season.episodes.size} Eps)",
-                                                        color = if (idx == selectedSeasonIndex) {
-                                                            AppleTvColors.TextPrimary
-                                                        } else {
-                                                            AppleTvColors.TextSecondary
-                                                        },
-                                                        fontWeight = if (idx == selectedSeasonIndex) FontWeight.Bold else FontWeight.Normal
-                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "Season ${season.seasonNumber} (${season.episodes.size} Eps)",
+                                                            color = if (isSelectedSeason) {
+                                                                AppleTvColors.TextPrimary
+                                                            } else {
+                                                                AppleTvColors.TextSecondary
+                                                            },
+                                                            fontWeight = if (isSelectedSeason) FontWeight.Bold else FontWeight.Normal
+                                                        )
+                                                        if (isSelectedSeason) {
+                                                            Spacer(Modifier.width(12.dp))
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Check,
+                                                                contentDescription = "Selected",
+                                                                tint = AppleTvColors.TextPrimary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
                                                 },
                                                 onClick = {
                                                     selectedSeasonIndex = idx
@@ -487,6 +579,47 @@ fun DetailScreen(
                     onDismissRequest = { menuExpanded = false },
                     containerColor = AppleTvColors.CardSurface
                 ) {
+                    if (seriesEntry != null) {
+                        if (remainingInActiveSeason.isNotEmpty() && activeSeriesSeason != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Download All Episodes (Season ${activeSeriesSeason.seasonNumber})",
+                                        color = AppleTvColors.TextPrimary
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onEnqueueBatch(remainingInActiveSeason)
+                                }
+                            )
+                        }
+                        if (anySeriesActive) {
+                            DropdownMenuItem(
+                                text = { Text("Pause All Downloads", color = AppleTvColors.TextPrimary) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPauseQueue()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Cancel All Downloads", color = AppleTvColors.ErrorRed) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onCancelQueue()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Refresh Series Metadata", color = AppleTvColors.TextPrimary) },
+                            onClick = {
+                                menuExpanded = false
+                                onRefreshSeriesMetadata(
+                                    seriesEntry.seasons.flatMap { it.episodes }.map { it.item }
+                                )
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Rescan Folder", color = AppleTvColors.TextPrimary) },
                         onClick = {

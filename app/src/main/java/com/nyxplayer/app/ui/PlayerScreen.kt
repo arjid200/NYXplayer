@@ -13,6 +13,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Rational
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -153,7 +154,8 @@ private enum class PlayerDragMode {
     HORIZONTAL_SCRUB,
     DISMISS_PULL,
     LEFT_BRIGHTNESS,
-    RIGHT_VOLUME
+    RIGHT_VOLUME,
+    SWIPE_UP_FULLSCREEN
 }
 
 private enum class AspectMode(val shortLabel: String, val toastLabel: String, val resizeMode: Int) {
@@ -347,12 +349,34 @@ fun PlayerScreen(
                     activity?.isInPictureInPictureMode == true
                 if (!inPip) {
                     exoPlayer.pause()
+                    activity?.window?.let { win ->
+                        win.attributes = win.attributes.apply {
+                            screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                        }
+                    }
                 }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Reset screen brightness when leaving PlayerScreen so custom brightness never leaks
+    DisposableEffect(activity) {
+        val initialBrightness = activity?.window?.attributes?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        onDispose {
+            activity?.window?.let { win ->
+                win.attributes = win.attributes.apply {
+                    screenBrightness = if (initialBrightness >= 0f) {
+                        initialBrightness
+                    } else {
+                        WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    }
+                }
+            }
         }
     }
 
@@ -471,12 +495,14 @@ fun PlayerScreen(
                 if (isLocked) return@pointerInput
                 val touchSlop = viewConfiguration.touchSlop
                 val dismissThresholdPx = with(density) { 110.dp.toPx() }
+                val fullscreenUpThresholdPx = with(density) { 80.dp.toPx() }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var mode = PlayerDragMode.NONE
                     var accumDx = 0f
                     var accumDy = 0f
                     var scrubStartPosMs = 0L
+                    var fullscreenTriggered = false
 
                     try {
                         while (true) {
@@ -512,6 +538,9 @@ fun PlayerScreen(
                                         down.position.x > videoStageWidthPx * 0.65f -> {
                                             showVolumeHud = true
                                             PlayerDragMode.RIGHT_VOLUME
+                                        }
+                                        accumDy < 0f -> {
+                                            PlayerDragMode.SWIPE_UP_FULLSCREEN
                                         }
                                         else -> PlayerDragMode.NONE
                                     }
@@ -551,6 +580,20 @@ fun PlayerScreen(
                                         showVolumeHud = true
                                         volumeHudTick++
                                     }
+                                    PlayerDragMode.SWIPE_UP_FULLSCREEN -> {
+                                        accumDy += delta.y
+                                        if (!fullscreenTriggered && accumDy <= -fullscreenUpThresholdPx) {
+                                            fullscreenTriggered = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            activity?.let { act ->
+                                                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                                val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+                                                controller.systemBarsBehavior =
+                                                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                                                controller.hide(WindowInsetsCompat.Type.systemBars())
+                                            }
+                                        }
+                                    }
                                     PlayerDragMode.NONE -> Unit
                                 }
                             }
@@ -574,6 +617,7 @@ fun PlayerScreen(
                             }
                             PlayerDragMode.LEFT_BRIGHTNESS -> brightnessHudTick++
                             PlayerDragMode.RIGHT_VOLUME -> volumeHudTick++
+                            PlayerDragMode.SWIPE_UP_FULLSCREEN -> Unit
                             PlayerDragMode.NONE -> Unit
                         }
                         isDraggingGesture = false
