@@ -41,6 +41,7 @@ import java.io.StringReader
 import java.io.StringWriter
 import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.exp
@@ -491,7 +492,85 @@ class ChunkDownloadManager private constructor(
                 var lastSampleTimeMs = System.currentTimeMillis()
                 var lastMetaSavedBytes = baselineBytes
 
+                val inFlightWindows = ConcurrentHashMap<Long, ChunkWindow>()
+                val nextWindowOffset = AtomicLong(alignTo128Kb(baselineBytes))
+                val finalTailTriggered = AtomicBoolean(false)
+
                 coroutineScope {
+                    fun scheduleNextWindows(activeFid: Int) {
+                        val completedEnd = currentOffset.get()
+                        val iterator = inFlightWindows.entries.iterator()
+                        while (iterator.hasNext()) {
+                            val entry = iterator.next().value
+                            if (entry.offset + entry.limit <= completedEnd) {
+                                iterator.remove()
+                            }
+                        }
+
+                        while (inFlightWindows.size < PARALLEL_CHUNKS) {
+                            val offset = nextWindowOffset.get()
+                            if (offset >= initialItem.fileSize) {
+                                if (finalTailTriggered.compareAndSet(false, true)) {
+                                    launch {
+                                        awaitGlobalFloodWaitIfNeeded(key, initialItem)
+                                        manager.sendRequest(
+                                            TdApi.DownloadFile(
+                                                currentFileId.get(),
+                                                DOWNLOAD_PRIORITY,
+                                                alignTo128Kb(currentOffset.get()),
+                                                0L,
+                                                false
+                                            )
+                                        )
+                                    }
+                                }
+                                break
+                            }
+                            if (!nextWindowOffset.compareAndSet(offset, offset + CHUNK_SIZE_BYTES)) {
+                                continue
+                            }
+                            val limit = min(CHUNK_SIZE_BYTES, initialItem.fileSize - offset)
+                            val window = ChunkWindow(offset, limit)
+                            inFlightWindows[offset] = window
+                            launch {
+                                awaitGlobalFloodWaitIfNeeded(key, initialItem)
+                                val res = manager.sendRequest(
+                                    TdApi.DownloadFile(
+                                        currentFileId.get(),
+                                        DOWNLOAD_PRIORITY,
+                                        window.offset,
+                                        window.limit,
+                                        false
+                                    )
+                                )
+                                if (res.isFailure) {
+                                    val err = res.exceptionOrNull()
+                                    if (err is TdException && err.code == 429) {
+                                        val waitSec = parseFloodWaitSeconds(err.message) ?: 5L
+                                        triggerGlobalFloodWait(waitSec)
+                                        inFlightWindows.remove(window.offset)
+                                        nextWindowOffset.updateAndGet { cur -> min(cur, window.offset) }
+                                    } else if (err is TdException &&
+                                        err.code == 400 &&
+                                        err.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true)
+                                    ) {
+                                        val refreshed = manager.refreshFileReference(
+                                            initialItem.chatId,
+                                            initialItem.messageId
+                                        )
+                                        if (refreshed != null) {
+                                            currentFileId.set(refreshed)
+                                        }
+                                        inFlightWindows.remove(window.offset)
+                                        nextWindowOffset.updateAndGet { cur -> min(cur, window.offset) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    scheduleNextWindows(fid)
+
                     val watchdogJob = launch {
                         while (true) {
                             delay(WATCHDOG_POLL_MS)
@@ -500,15 +579,10 @@ class ChunkDownloadManager private constructor(
                             if (now - lastProgressAtMs.get() >= STALL_TIMEOUT_MS) {
                                 val activeFid = currentFileId.get()
                                 manager.sendRequest(TdApi.CancelDownloadFile(activeFid, false))
-                                manager.sendRequest(
-                                    TdApi.DownloadFile(
-                                        activeFid,
-                                        DOWNLOAD_PRIORITY,
-                                        currentOffset.get(),
-                                        0L,
-                                        false
-                                    )
-                                )
+                                inFlightWindows.clear()
+                                nextWindowOffset.set(alignTo128Kb(currentOffset.get()))
+                                finalTailTriggered.set(false)
+                                scheduleNextWindows(activeFid)
                                 lastProgressAtMs.set(System.currentTimeMillis())
                             }
                         }
@@ -516,13 +590,14 @@ class ChunkDownloadManager private constructor(
 
                     try {
                         completedFile = manager.fileUpdates
-                            .filter { it.id == fid }
+                            .filter { it.id == currentFileId.get() }
                             .filter { file ->
                                 val downloaded = computeReportedDownloadedBytes(file, initialItem.fileSize)
                                 val prev = currentOffset.get()
                                 if (downloaded > prev) {
                                     currentOffset.set(downloaded)
                                     lastProgressAtMs.set(System.currentTimeMillis())
+                                    scheduleNextWindows(file.id)
                                 }
 
                                 if (!earlyHeaderVerified &&
@@ -750,13 +825,43 @@ class ChunkDownloadManager private constructor(
 
     private fun metaFileFor(key: String): File = File(workDir, "$key.meta")
 
+    data class ChunkWindow(
+        val offset: Long,
+        val limit: Long
+    )
+
     companion object {
         private const val DOWNLOAD_PRIORITY = 32
+        internal const val PARALLEL_CHUNKS = 4
+        internal const val CHUNK_SIZE_BYTES = 1_048_576L // 1 MB (128 KB aligned)
+        internal const val CHUNK_ALIGN_BYTES = 131_072L // 128 KB
         private const val WATCHDOG_POLL_MS = 5_000L
         private const val STALL_TIMEOUT_MS = 30_000L
-        private const val SPEED_SAMPLE_INTERVAL_MS = 250L
-        private const val EMA_WINDOW_SECONDS = 2.0
+        private const val SPEED_SAMPLE_INTERVAL_MS = 500L
+        private const val EMA_WINDOW_SECONDS = 3.0
+        private const val EMA_ALPHA = 0.3
         private const val META_CHECKPOINT_INTERVAL_BYTES = 2L * 1024L * 1024L
+
+        internal fun alignTo128Kb(offset: Long): Long {
+            if (offset <= 0L) return 0L
+            return (offset / CHUNK_ALIGN_BYTES) * CHUNK_ALIGN_BYTES
+        }
+
+        internal fun buildSlidingWindows(
+            completedEndOffset: Long,
+            totalSize: Long,
+            maxInFlight: Int = PARALLEL_CHUNKS
+        ): List<ChunkWindow> {
+            if (totalSize <= 0L || completedEndOffset >= totalSize) return emptyList()
+            val windows = ArrayList<ChunkWindow>(maxInFlight)
+            var cursor = alignTo128Kb(completedEndOffset)
+            while (windows.size < maxInFlight && cursor < totalSize) {
+                val limit = min(CHUNK_SIZE_BYTES, totalSize - cursor)
+                windows.add(ChunkWindow(offset = cursor, limit = limit))
+                cursor += CHUNK_SIZE_BYTES
+            }
+            return windows
+        }
 
         private val FLOOD_WAIT_REGEX = Regex("(?:FLOOD_WAIT_|retry after )(\\d+)", RegexOption.IGNORE_CASE)
 
@@ -793,8 +898,7 @@ class ChunkDownloadManager private constructor(
             if (elapsedMs <= 0L) return previousDisplayBytesPerSec
             val dtSeconds = elapsedMs / 1000.0
             val instantRate = deltaBytes.toDouble() / dtSeconds
-            val alpha = 1.0 - exp(-dtSeconds / EMA_WINDOW_SECONDS)
-            return alpha * instantRate + (1.0 - alpha) * previousDisplayBytesPerSec.coerceAtLeast(0.0)
+            return EMA_ALPHA * instantRate + (1.0 - EMA_ALPHA) * previousDisplayBytesPerSec.coerceAtLeast(0.0)
         }
 
         internal fun writeMeta(file: File, meta: DownloadMeta) {

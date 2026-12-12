@@ -42,11 +42,22 @@ class ChunkDownloadManagerTest {
         )
         assertTrue(smoothed in 4_000_000.0..5_000_000.0)
 
-        val step1 = ChunkDownloadManager.computeRampedDisplaySpeed(0.0, 1_500_000L, 250L)
-        val step2 = ChunkDownloadManager.computeRampedDisplaySpeed(step1, 1_500_000L, 250L)
-        val step3 = ChunkDownloadManager.computeRampedDisplaySpeed(step2, 1_500_000L, 250L)
+        val step1 = ChunkDownloadManager.computeRampedDisplaySpeed(0.0, 3_000_000L, 500L)
+        val step2 = ChunkDownloadManager.computeRampedDisplaySpeed(step1, 3_000_000L, 500L)
+        val step3 = ChunkDownloadManager.computeRampedDisplaySpeed(step2, 3_000_000L, 500L)
         assertTrue("Expected smooth upward ramp: $step1 < $step2 < $step3", step1 < step2 && step2 < step3)
-        assertTrue("Expected ramped start below steady 6 MB/s", step1 < 2_000_000.0)
+        assertEquals(0.3 * 6_000_000.0, step1, 1.0)
+
+        val windows = ChunkDownloadManager.buildSlidingWindows(
+            completedEndOffset = 150_000L, // aligns down to 131_072L (128 KB)
+            totalSize = 3_500_000L,
+            maxInFlight = 4
+        )
+        assertEquals(4, windows.size)
+        assertEquals(131_072L, windows[0].offset)
+        assertEquals(1_048_576L, windows[0].limit)
+        assertEquals(131_072L + 3 * 1_048_576L, windows[3].offset)
+        assertEquals(3_500_000L - windows[3].offset, windows[3].limit)
 
         val tempDir = createTempDirectory("nyx_meta_test").toFile()
         try {
