@@ -41,13 +41,12 @@ import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import com.nyxplayer.app.storage.LocalLibraryManager
 import com.nyxplayer.app.storage.LocalMediaFile
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -103,8 +102,7 @@ private enum class CatalogFilter(val label: String) {
     ALL("All"),
     MOVIES("Movies"),
     SERIES("Series"),
-    DOWNLOADING("Downloading"),
-    LOCAL("Local")
+    DOWNLOADING("Downloading")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -153,13 +151,70 @@ fun HomeScreen(
         }
     }
 
-    val groupedLibrary = remember(mediaItems) {
-        MediaGroupingEngine.groupMedia(mediaItems)
+    val localByKey = remember(mediaItems, localFiles, downloads) {
+        val unmatchedLocals = localFiles.filter { local ->
+            val uriStr = local.mediaStoreUri.toString()
+            val matchedInDownloads = downloads.values.any {
+                (it.status as? DownloadStatus.Completed)?.savedLocation == uriStr
+            }
+            val matchedByNameSize = mediaItems.any { item ->
+                LocalLibraryManager.matchesLocalFile(
+                    localName = local.displayName,
+                    localSize = local.sizeBytes,
+                    itemName = item.fileName,
+                    itemSize = item.fileSize
+                )
+            }
+            !matchedInDownloads && !matchedByNameSize
+        }
+        val syntheticMap = LinkedHashMap<String, Pair<ForwardedMediaItem, LocalMediaFile>>(unmatchedLocals.size)
+        unmatchedLocals.forEachIndexed { idx, local ->
+            val syntheticItem = ForwardedMediaItem(
+                chatId = 0L,
+                messageId = -1L - idx,
+                fileId = 0,
+                fileName = local.displayName,
+                fileSize = local.sizeBytes,
+                mimeType = local.mimeType,
+                senderUserId = 0L,
+                receivedAtEpochSec = local.dateModifiedSec.toInt()
+            )
+            syntheticMap[syntheticItem.itemKey] = syntheticItem to local
+        }
+        syntheticMap
     }
 
-    val activeDownloadTasks = remember(mediaItems, downloads) {
-        mediaItems.mapNotNull { item ->
-            val task = downloads[item.itemKey] ?: return@mapNotNull null
+    val allCatalogItems = remember(mediaItems, localByKey) {
+        mediaItems + localByKey.values.map { it.first }
+    }
+
+    val catalogDownloads = remember(downloads, localByKey) {
+        if (localByKey.isEmpty()) {
+            downloads
+        } else {
+            val merged = downloads.toMutableMap()
+            localByKey.forEach { (key, pair) ->
+                val (item, local) = pair
+                merged[key] = DownloadTaskState(
+                    itemKey = key,
+                    item = item,
+                    status = DownloadStatus.Completed(local.mediaStoreUri.toString()),
+                    downloadedBytes = local.sizeBytes,
+                    totalBytes = local.sizeBytes,
+                    speedBytesPerSec = 0L
+                )
+            }
+            merged
+        }
+    }
+
+    val groupedLibrary = remember(allCatalogItems) {
+        MediaGroupingEngine.groupMedia(allCatalogItems)
+    }
+
+    val activeDownloadTasks = remember(allCatalogItems, catalogDownloads) {
+        allCatalogItems.mapNotNull { item ->
+            val task = catalogDownloads[item.itemKey] ?: return@mapNotNull null
             if (task.status is DownloadStatus.Downloading ||
                 task.status is DownloadStatus.Paused ||
                 task.status is DownloadStatus.FloodWait
@@ -258,7 +313,6 @@ fun HomeScreen(
                         CatalogFilter.MOVIES -> groupedLibrary.movies.size
                         CatalogFilter.SERIES -> groupedLibrary.seriesFolders.size
                         CatalogFilter.DOWNLOADING -> activeDownloadTasks.size
-                        CatalogFilter.LOCAL -> localFiles.size
                     }
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -280,7 +334,7 @@ fun HomeScreen(
                 }
             }
 
-            if (mediaItems.isEmpty() && selectedFilter != CatalogFilter.LOCAL) {
+            if (allCatalogItems.isEmpty()) {
                 EmptyCatalogState(
                     title = "Your Cinema Bot is Ready",
                     subtitle = "Forward any movie or TV series episode to your Telegram bot to populate your catalog.",
@@ -302,7 +356,10 @@ fun HomeScreen(
                                         entry = heroEntry,
                                         onStreamNow = {
                                             val playItem = firstPlayableItem(heroEntry)
-                                            if (playItem != null) onPlayMedia(playItem)
+                                            if (playItem != null) {
+                                                val local = localByKey[playItem.itemKey]?.second
+                                                if (local != null) onPlayLocalFile(local) else onPlayMedia(playItem)
+                                            }
                                         },
                                         onOpenDetails = {
                                             selectedDetailsEntryKey = entryKey(heroEntry)
@@ -379,7 +436,7 @@ fun HomeScreen(
                                             ) { movie ->
                                                 MoviePosterCard(
                                                     movie = movie,
-                                                    taskState = downloads[movie.item.itemKey],
+                                                    taskState = catalogDownloads[movie.item.itemKey],
                                                     onClick = {
                                                         selectedDetailsEntryKey = entryKey(movie)
                                                     }
@@ -414,7 +471,7 @@ fun HomeScreen(
                                 ) { movie ->
                                     MoviePosterCard(
                                         movie = movie,
-                                        taskState = downloads[movie.item.itemKey],
+                                        taskState = catalogDownloads[movie.item.itemKey],
                                         onClick = {
                                             selectedDetailsEntryKey = entryKey(movie)
                                         },
@@ -490,50 +547,6 @@ fun HomeScreen(
                             }
                         }
                     }
-
-                    CatalogFilter.LOCAL -> {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            StorageSummaryHeader(
-                                localFiles = localFiles,
-                                onRescan = onRescanLocalLibrary,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                            )
-                            if (localFiles.isEmpty()) {
-                                EmptyCatalogState(
-                                    title = "No Local Files Yet",
-                                    subtitle = "Files saved to Downloads/NyxPlayer appear here even offline or after reinstalling.",
-                                    allowedUserId = 0L,
-                                    onOpenSettings = onOpenSettings
-                                )
-                            } else {
-                                LazyColumn(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    items(
-                                        items = localFiles,
-                                        key = { "local_${it.mediaStoreUri}" }
-                                    ) { local ->
-                                        LocalFileManageCard(
-                                            local = local,
-                                            folderLabel = folderLabel,
-                                            onPlay = { onPlayLocalFile(local) },
-                                            onRename = {
-                                                onRenameLocalFile(local.mediaStoreUri, local.displayName)
-                                            },
-                                            onDelete = {
-                                                onDeleteLocalFile(local.mediaStoreUri, local.displayName, null)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -543,7 +556,7 @@ fun HomeScreen(
         MediaDetailsSheet(
             entry = selectedDetailsEntry,
             folderLabel = folderLabel,
-            downloads = downloads,
+            downloads = catalogDownloads,
             onDismiss = { selectedDetailsEntryKey = null },
             onStartOrResumeDownload = onStartOrResumeDownload,
             onPauseDownload = onPauseDownload,
@@ -553,98 +566,11 @@ fun HomeScreen(
             onDeleteCached = onDeleteCached,
             onRenameLocalFile = onRenameLocalFile,
             onDeleteLocalFile = onDeleteLocalFile,
-            onPlayMedia = onPlayMedia
-        )
-    }
-}
-
-@Composable
-private fun LocalFileManageCard(
-    local: LocalMediaFile,
-    folderLabel: String,
-    onPlay: () -> Unit,
-    onRename: () -> Unit,
-    onDelete: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = CinemaCardBg),
-        border = BorderStroke(1.dp, CinemaHairline)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = local.displayName,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = CinemaTextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "${formatFileSize(local.sizeBytes)} • $folderLabel",
-                style = NyxTextStyles.TabularMono.copy(
-                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                    color = CinemaEmerald
-                )
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = onPlay,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CinemaViolet,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Play", style = MaterialTheme.typography.labelMedium)
-                }
-                Surface(
-                    onClick = onRename,
-                    shape = RoundedCornerShape(10.dp),
-                    color = CinemaObsidian,
-                    border = BorderStroke(1.dp, CinemaHairline),
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Rename",
-                            tint = CinemaCyan,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onDelete,
-                    shape = RoundedCornerShape(10.dp),
-                    color = CinemaObsidian,
-                    border = BorderStroke(1.dp, CinemaErrorRed.copy(alpha = 0.45f)),
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Delete",
-                            tint = CinemaErrorRed,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                }
+            onPlayMedia = { item ->
+                val local = localByKey[item.itemKey]?.second
+                if (local != null) onPlayLocalFile(local) else onPlayMedia(item)
             }
-        }
+        )
     }
 }
 
