@@ -177,6 +177,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onStartOrResumeDownload = { item -> app.startOrResumeDownload(item) },
                                     onPauseDownload = { itemKey -> app.pauseDownload(itemKey) },
+                                    onDeleteCached = { item -> app.chunkDownloadManager.deleteCachedTask(item) },
                                     onPlayMedia = { item -> activePlayerItemKey = item.itemKey },
                                     onOpenSettings = { isShowingSettings = true }
                                 )

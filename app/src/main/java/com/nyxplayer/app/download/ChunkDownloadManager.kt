@@ -162,6 +162,18 @@ class ChunkDownloadManager private constructor(
         pauseAllDownloads()
     }
 
+    fun deleteCachedTask(item: ForwardedMediaItem) {
+        val key = item.itemKey
+        activeJobs.remove(key)?.cancel()
+        metaFileFor(key).delete()
+        tdlibManager?.let { manager ->
+            scope.launch {
+                manager.sendRequest(TdApi.DeleteFile(item.fileId))
+            }
+        }
+        _downloads.update { current -> current - key }
+    }
+
     internal fun seedActiveDownloadForTest(item: ForwardedMediaItem, downloadedBytes: Long) {
         _downloads.update { current ->
             current + (

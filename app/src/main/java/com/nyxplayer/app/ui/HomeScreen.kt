@@ -5,7 +5,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,7 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,6 +28,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,23 +41,21 @@ import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -66,6 +72,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -79,11 +86,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
-import com.nyxplayer.app.media.EpisodeItem
+import com.nyxplayer.app.download.EtaFormatter
 import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.media.MediaLibraryEntry
 import com.nyxplayer.app.media.MovieEntry
-import com.nyxplayer.app.media.SeasonGroup
 import com.nyxplayer.app.media.SeriesFolder
 import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
@@ -91,10 +97,11 @@ import com.nyxplayer.app.ui.theme.NyxColors
 import com.nyxplayer.app.ui.theme.NyxTextStyles
 import java.util.Locale
 
-private enum class MediaFilter(val label: String) {
+private enum class CatalogFilter(val label: String) {
     ALL("All"),
     MOVIES("Movies"),
-    SERIES("Series")
+    SERIES("Series"),
+    DOWNLOADING("Downloading")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -108,6 +115,7 @@ fun HomeScreen(
     onDismissBatteryBanner: () -> Unit,
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
     onPauseDownload: (String) -> Unit,
+    onDeleteCached: (ForwardedMediaItem) -> Unit,
     onPlayMedia: (ForwardedMediaItem) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -118,7 +126,9 @@ fun HomeScreen(
     var isIgnoringBattery by rememberSaveable {
         mutableStateOf(isIgnoringBatteryOptimizations(context))
     }
-    var selectedFilter by rememberSaveable { mutableStateOf(MediaFilter.ALL) }
+    var selectedFilter by rememberSaveable { mutableStateOf(CatalogFilter.ALL) }
+    var showShareSheet by rememberSaveable { mutableStateOf(false) }
+    var selectedDetailsEntryKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -136,20 +146,33 @@ fun HomeScreen(
         MediaGroupingEngine.groupMedia(mediaItems)
     }
 
-    val visibleEntries: List<MediaLibraryEntry> = when (selectedFilter) {
-        MediaFilter.ALL -> groupedLibrary.allEntries
-        MediaFilter.MOVIES -> groupedLibrary.movies
-        MediaFilter.SERIES -> groupedLibrary.seriesFolders
+    val activeDownloadTasks = remember(mediaItems, downloads) {
+        mediaItems.mapNotNull { item ->
+            val task = downloads[item.itemKey] ?: return@mapNotNull null
+            if (task.status is DownloadStatus.Downloading ||
+                task.status is DownloadStatus.Paused ||
+                task.status is DownloadStatus.FloodWait
+            ) {
+                item to task
+            } else {
+                null
+            }
+        }
+    }
+
+    val selectedDetailsEntry: MediaLibraryEntry? = remember(selectedDetailsEntryKey, groupedLibrary) {
+        val key = selectedDetailsEntryKey ?: return@remember null
+        groupedLibrary.allEntries.firstOrNull { entryKey(it) == key }
     }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = NyxColors.Surface,
+        containerColor = CinemaObsidian,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = NyxColors.Surface,
-                    titleContentColor = NyxColors.TextPrimary
+                    containerColor = CinemaObsidian,
+                    titleContentColor = CinemaTextPrimary
                 ),
                 title = {
                     Row(
@@ -158,30 +181,50 @@ fun HomeScreen(
                     ) {
                         Text(
                             text = "NyxPlayer",
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold,
+                            color = CinemaTextPrimary
                         )
-                        ConnectionStatusPill(
+                        PulsingConnectionPill(
                             connectionState = connectionState,
                             onClick = onOpenSettings
                         )
                     }
                 },
                 actions = {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = NyxColors.SurfaceContainerHigh,
-                        border = BorderStroke(1.dp, NyxColors.OutlineVariant),
-                        modifier = Modifier
-                            .padding(end = 12.dp)
-                            .size(36.dp)
+                    Row(
+                        modifier = Modifier.padding(end = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(
-                                imageVector = Icons.Default.Settings,
-                                contentDescription = "Settings",
-                                tint = NyxColors.TextPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = CinemaCardBg,
+                            border = BorderStroke(1.dp, CinemaHairline),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            IconButton(onClick = { showShareSheet = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = "Share APK",
+                                    tint = CinemaCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = CinemaCardBg,
+                            border = BorderStroke(1.dp, CinemaHairline),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            IconButton(onClick = onOpenSettings) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Settings",
+                                    tint = CinemaTextPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -191,6 +234,7 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(CinemaObsidian)
                 .padding(innerPadding)
         ) {
             if (!isIgnoringBattery && !batteryBannerDismissed) {
@@ -207,118 +251,419 @@ fun HomeScreen(
                 )
             }
 
-            // 3 Stitch Filter Chips: All, Movies, Series
+            // Horizontal Category Filter Chips: All, Movies, Series, Downloading
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                MediaFilter.entries.forEach { filter ->
+                CatalogFilter.entries.forEach { filter ->
                     val selected = selectedFilter == filter
                     val count = when (filter) {
-                        MediaFilter.ALL -> groupedLibrary.allEntries.size
-                        MediaFilter.MOVIES -> groupedLibrary.movies.size
-                        MediaFilter.SERIES -> groupedLibrary.seriesFolders.size
+                        CatalogFilter.ALL -> groupedLibrary.allEntries.size
+                        CatalogFilter.MOVIES -> groupedLibrary.movies.size
+                        CatalogFilter.SERIES -> groupedLibrary.seriesFolders.size
+                        CatalogFilter.DOWNLOADING -> activeDownloadTasks.size
                     }
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = if (selected) NyxColors.Cobalt else NyxColors.SurfaceContainerHigh,
-                        border = if (selected) null else BorderStroke(1.dp, NyxColors.OutlineVariant),
+                        color = if (selected) CinemaViolet else CinemaCardBg,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) CinemaViolet else CinemaHairline
+                        ),
                         modifier = Modifier.clickable { selectedFilter = filter }
                     ) {
                         Text(
                             text = "${filter.label} ($count)",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (selected) Color.White else NyxColors.TextSecondary,
+                            color = if (selected) Color.White else CinemaTextMuted,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                         )
                     }
                 }
             }
 
-            if (visibleEntries.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Movie,
-                            contentDescription = null,
-                            modifier = Modifier.size(56.dp),
-                            tint = NyxColors.CobaltBright
-                        )
-                        Text(
-                            text = if (mediaItems.isEmpty()) {
-                                "Bot is Ready"
-                            } else {
-                                "No ${selectedFilter.label} Found"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = NyxColors.TextPrimary
-                        )
-                        Text(
-                            text = if (mediaItems.isEmpty()) {
-                                "Forward a video or document to your Telegram bot to see it appear here in real time."
-                            } else {
-                                "Switch filter chips or forward more media to your bot."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = NyxColors.TextSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                        if (allowedUserId != 0L) {
-                            AssistChip(
-                                onClick = onOpenSettings,
-                                label = { Text("Locked to User ID: $allowedUserId") }
+            if (mediaItems.isEmpty()) {
+                EmptyCatalogState(
+                    title = "Your Cinema Bot is Ready",
+                    subtitle = "Forward any movie or TV series episode to your Telegram bot to populate your catalog.",
+                    allowedUserId = allowedUserId,
+                    onOpenSettings = onOpenSettings
+                )
+            } else {
+                when (selectedFilter) {
+                    CatalogFilter.ALL -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 24.dp),
+                            verticalArrangement = Arrangement.spacedBy(20.dp)
+                        ) {
+                            val heroEntry = groupedLibrary.allEntries.firstOrNull()
+                            if (heroEntry != null) {
+                                item(key = "hero_showcase") {
+                                    FeaturedHeroCard(
+                                        entry = heroEntry,
+                                        onStreamNow = {
+                                            val playItem = firstPlayableItem(heroEntry)
+                                            if (playItem != null) onPlayMedia(playItem)
+                                        },
+                                        onOpenDetails = {
+                                            selectedDetailsEntryKey = entryKey(heroEntry)
+                                        },
+                                        modifier = Modifier.padding(horizontal = 16.dp)
+                                    )
+                                }
+                            }
+
+                            if (activeDownloadTasks.isNotEmpty()) {
+                                item(key = "rail_active") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        RailHeader(title = "Continue Watching & Active Downloads")
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            items(
+                                                items = activeDownloadTasks,
+                                                key = { "active_${it.first.itemKey}" }
+                                            ) { (item, task) ->
+                                                val parsedMovie = MovieEntry(
+                                                    item = item,
+                                                    cleanTitle = item.fileName.substringBeforeLast('.')
+                                                )
+                                                ActivePosterCard(
+                                                    item = item,
+                                                    taskState = task,
+                                                    onClick = {
+                                                        selectedDetailsEntryKey = entryKey(parsedMovie)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (groupedLibrary.seriesFolders.isNotEmpty()) {
+                                item(key = "rail_series") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        RailHeader(title = "TV Series")
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            items(
+                                                items = groupedLibrary.seriesFolders,
+                                                key = { "rail_series_${it.seriesTitle}" }
+                                            ) { folder ->
+                                                SeriesPosterCard(
+                                                    folder = folder,
+                                                    onClick = {
+                                                        selectedDetailsEntryKey = entryKey(folder)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (groupedLibrary.movies.isNotEmpty()) {
+                                item(key = "rail_movies") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        RailHeader(title = "Movies")
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            items(
+                                                items = groupedLibrary.movies,
+                                                key = { "rail_movie_${it.item.itemKey}" }
+                                            ) { movie ->
+                                                MoviePosterCard(
+                                                    movie = movie,
+                                                    taskState = downloads[movie.item.itemKey],
+                                                    onClick = {
+                                                        selectedDetailsEntryKey = entryKey(movie)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    CatalogFilter.MOVIES -> {
+                        if (groupedLibrary.movies.isEmpty()) {
+                            EmptyCatalogState(
+                                title = "No Movies Found",
+                                subtitle = "Forward standalone movies to your bot or switch filters.",
+                                allowedUserId = 0L,
+                                onOpenSettings = onOpenSettings
                             )
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(
+                                    items = groupedLibrary.movies,
+                                    key = { "grid_movie_${it.item.itemKey}" }
+                                ) { movie ->
+                                    MoviePosterCard(
+                                        movie = movie,
+                                        taskState = downloads[movie.item.itemKey],
+                                        onClick = {
+                                            selectedDetailsEntryKey = entryKey(movie)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    CatalogFilter.SERIES -> {
+                        if (groupedLibrary.seriesFolders.isEmpty()) {
+                            EmptyCatalogState(
+                                title = "No TV Series Found",
+                                subtitle = "Forward episodic files (e.g. S01E01) to group them into series folders.",
+                                allowedUserId = 0L,
+                                onOpenSettings = onOpenSettings
+                            )
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(
+                                    items = groupedLibrary.seriesFolders,
+                                    key = { "grid_series_${it.seriesTitle}" }
+                                ) { folder ->
+                                    SeriesPosterCard(
+                                        folder = folder,
+                                        onClick = {
+                                            selectedDetailsEntryKey = entryKey(folder)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    CatalogFilter.DOWNLOADING -> {
+                        if (activeDownloadTasks.isEmpty()) {
+                            EmptyCatalogState(
+                                title = "No Active Downloads",
+                                subtitle = "Open any movie or episode to start a high-speed background download.",
+                                allowedUserId = 0L,
+                                onOpenSettings = onOpenSettings
+                            )
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(
+                                    items = activeDownloadTasks,
+                                    key = { "grid_active_${it.first.itemKey}" }
+                                ) { (item, task) ->
+                                    val movie = MovieEntry(item, item.fileName.substringBeforeLast('.'))
+                                    ActivePosterCard(
+                                        item = item,
+                                        taskState = task,
+                                        onClick = {
+                                            selectedDetailsEntryKey = entryKey(movie)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(
-                        items = visibleEntries,
-                        key = { entry ->
-                            when (entry) {
-                                is MovieEntry -> "movie_${entry.item.itemKey}"
-                                is SeriesFolder -> "series_${entry.seriesTitle}"
-                            }
-                        }
-                    ) { entry ->
-                        when (entry) {
-                            is MovieEntry -> {
-                                MovieItemCard(
-                                    movie = entry,
-                                    taskState = downloads[entry.item.itemKey],
-                                    onStartOrResume = { onStartOrResumeDownload(entry.item) },
-                                    onPause = { onPauseDownload(entry.item.itemKey) },
-                                    onPlay = { onPlayMedia(entry.item) }
-                                )
-                            }
+            }
+        }
+    }
 
-                            is SeriesFolder -> {
-                                SeriesFolderCard(
-                                    folder = entry,
-                                    downloads = downloads,
-                                    onStartOrResume = onStartOrResumeDownload,
-                                    onPause = onPauseDownload,
-                                    onPlay = onPlayMedia
-                                )
-                            }
+    if (showShareSheet) {
+        ShareGuideSheet(onDismiss = { showShareSheet = false })
+    }
+
+    if (selectedDetailsEntry != null) {
+        MediaDetailsSheet(
+            entry = selectedDetailsEntry,
+            downloads = downloads,
+            onDismiss = { selectedDetailsEntryKey = null },
+            onStartOrResumeDownload = onStartOrResumeDownload,
+            onPauseDownload = onPauseDownload,
+            onDeleteCached = onDeleteCached,
+            onPlayMedia = onPlayMedia
+        )
+    }
+}
+
+@Composable
+private fun FeaturedHeroCard(
+    entry: MediaLibraryEntry,
+    onStreamNow: () -> Unit,
+    onOpenDetails: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val title = when (entry) {
+        is MovieEntry -> entry.cleanTitle
+        is SeriesFolder -> entry.seriesTitle
+    }
+    val tags = remember(entry) {
+        when (entry) {
+            is MovieEntry -> EtaFormatter.extractTechnicalTags(entry.item.fileName) +
+                formatFileSize(entry.item.fileSize)
+            is SeriesFolder -> listOf(
+                "SERIES",
+                "${entry.seasons.size} Seasons",
+                "${entry.totalEpisodes} Eps"
+            )
+        }
+    }
+    val palette = remember(title) { posterPaletteForTitle(title) }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 10f)
+            .clickable(onClick = onOpenDetails),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, CinemaHairline),
+        colors = CardDefaults.cardColors(containerColor = CinemaCardBg)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.linearGradient(palette))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                CinemaObsidian.copy(alpha = 0.15f),
+                                CinemaObsidian.copy(alpha = 0.55f),
+                                CinemaObsidian.copy(alpha = 0.96f)
+                            )
+                        )
+                    )
+            )
+
+            // Featured Pill
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = CinemaCardBg.copy(alpha = 0.8f),
+                border = BorderStroke(1.dp, CinemaHairline),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(14.dp)
+            ) {
+                Text(
+                    text = "FEATURED",
+                    style = NyxTextStyles.TabularMono.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = CinemaCyan
+                    ),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = CinemaTextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = tags.joinToString(" • "),
+                    style = NyxTextStyles.TabularMono.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = CinemaTextMuted
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onStreamNow,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CinemaViolet,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Stream Now", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+
+                    Surface(
+                        onClick = onOpenDetails,
+                        shape = RoundedCornerShape(10.dp),
+                        color = CinemaCardBg.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, CinemaHairline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = null,
+                                tint = CinemaCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Details & Download",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CinemaTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -328,37 +673,357 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ConnectionStatusPill(
+private fun RailHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+        color = CinemaTextPrimary,
+        modifier = Modifier.padding(horizontal = 16.dp)
+    )
+}
+
+@Composable
+private fun MoviePosterCard(
+    movie: MovieEntry,
+    taskState: DownloadTaskState?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = remember(movie.cleanTitle) { posterPaletteForTitle(movie.cleanTitle) }
+    val status = taskState?.status ?: DownloadStatus.Idle
+    val resTag = remember(movie.item.fileName) {
+        EtaFormatter.extractTechnicalTags(movie.item.fileName).firstOrNull()
+    }
+
+    Card(
+        modifier = modifier
+            .width(138.dp)
+            .aspectRatio(2f / 3f)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, CinemaHairline),
+        colors = CardDefaults.cardColors(containerColor = CinemaCardBg)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(palette))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, CinemaObsidian.copy(alpha = 0.92f))
+                        )
+                    )
+            )
+
+            // Top badge
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (resTag != null) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = CinemaObsidian.copy(alpha = 0.78f),
+                        border = BorderStroke(1.dp, CinemaHairline)
+                    ) {
+                        Text(
+                            text = resTag,
+                            style = NyxTextStyles.TabularMono.copy(
+                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                color = CinemaCyan
+                            ),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (status is DownloadStatus.Completed) {
+                    Icon(
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = "Saved",
+                        tint = CinemaEmerald,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = movie.cleanTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = CinemaTextPrimary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = formatFileSize(movie.item.fileSize),
+                    style = NyxTextStyles.TabularMono.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = CinemaTextMuted
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeriesPosterCard(
+    folder: SeriesFolder,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = remember(folder.seriesTitle) { posterPaletteForTitle(folder.seriesTitle) }
+
+    Card(
+        modifier = modifier
+            .width(138.dp)
+            .aspectRatio(2f / 3f)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, CinemaHairline),
+        colors = CardDefaults.cardColors(containerColor = CinemaCardBg)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(palette))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, CinemaObsidian.copy(alpha = 0.92f))
+                        )
+                    )
+            )
+
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = CinemaViolet.copy(alpha = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LiveTv,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "SERIES",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = folder.seriesTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = CinemaTextPrimary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = CinemaCardBg.copy(alpha = 0.85f),
+                    border = BorderStroke(1.dp, CinemaHairline)
+                ) {
+                    Text(
+                        text = "${folder.seasons.size}S • ${folder.totalEpisodes} Eps",
+                        style = NyxTextStyles.TabularMono.copy(
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            color = CinemaCyan
+                        ),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivePosterCard(
+    item: ForwardedMediaItem,
+    taskState: DownloadTaskState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cleanTitle = item.fileName.substringBeforeLast('.')
+    val palette = remember(cleanTitle) { posterPaletteForTitle(cleanTitle) }
+    val speedMb = taskState.speedBytesPerSec / (1024.0 * 1024.0)
+    val eta = EtaFormatter.formatEta(item.fileSize, taskState.downloadedBytes, taskState.speedBytesPerSec)
+
+    Card(
+        modifier = modifier
+            .width(138.dp)
+            .aspectRatio(2f / 3f)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = CinemaCardBg)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(palette))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, CinemaObsidian.copy(alpha = 0.94f))
+                        )
+                    )
+            )
+
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = CinemaObsidian.copy(alpha = 0.82f),
+                border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = null,
+                        tint = CinemaCyan,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = if (taskState.status is DownloadStatus.Paused) {
+                            "Paused"
+                        } else {
+                            String.format(Locale.US, "%.1f MB/s", speedMb)
+                        },
+                        style = NyxTextStyles.TabularMono.copy(
+                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                            color = CinemaCyan
+                        )
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = cleanTitle,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = CinemaTextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = eta,
+                    style = NyxTextStyles.TabularMono.copy(
+                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                        color = CinemaTextMuted
+                    ),
+                    maxLines = 1
+                )
+                LinearProgressIndicator(
+                    progress = { taskState.progress },
+                    color = CinemaCyan,
+                    trackColor = CinemaHairline,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulsingConnectionPill(
     connectionState: ConnectionState,
     onClick: () -> Unit
 ) {
+    val infiniteTransition = rememberInfiniteTransition(label = "connPulse")
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulseAlpha"
+    )
+
     val (bg, border, dot, textColor, label) = when (connectionState) {
         is ConnectionState.Connected -> listOf(
-            NyxColors.TertiaryContainer,
-            NyxColors.Mint.copy(alpha = 0.4f),
-            NyxColors.Mint,
-            NyxColors.OnTertiaryContainer,
+            CinemaEmerald.copy(alpha = 0.14f),
+            CinemaEmerald.copy(alpha = 0.45f),
+            CinemaEmerald,
+            CinemaEmerald,
             "Connected"
         )
         is ConnectionState.Connecting -> listOf(
-            NyxColors.SecondaryContainer,
-            NyxColors.Azure.copy(alpha = 0.4f),
-            NyxColors.Azure,
-            NyxColors.AzureBright,
+            CinemaCyan.copy(alpha = 0.14f),
+            CinemaCyan.copy(alpha = 0.45f),
+            CinemaCyan,
+            CinemaCyan,
             "Connecting"
         )
         is ConnectionState.Error -> listOf(
-            NyxColors.ErrorContainer,
-            NyxColors.ErrorRed.copy(alpha = 0.5f),
-            NyxColors.ErrorRed,
-            NyxColors.OnErrorContainer,
+            CinemaErrorRed.copy(alpha = 0.16f),
+            CinemaErrorRed.copy(alpha = 0.45f),
+            CinemaErrorRed,
+            CinemaErrorRed,
             "Auth Error"
         )
         is ConnectionState.NoCredentials -> listOf(
-            NyxColors.SurfaceContainerHigh,
-            NyxColors.OutlineVariant,
-            NyxColors.TextSecondary,
-            NyxColors.TextSecondary,
+            CinemaCardBg,
+            CinemaHairline,
+            CinemaTextMuted,
+            CinemaTextMuted,
             "Offline"
         )
     }
@@ -377,6 +1042,7 @@ private fun ConnectionStatusPill(
             Box(
                 modifier = Modifier
                     .size(6.dp)
+                    .alpha(if (connectionState is ConnectionState.Connected) pulseAlpha else 1f)
                     .clip(CircleShape)
                     .background(dot as Color)
             )
@@ -385,6 +1051,51 @@ private fun ConnectionStatusPill(
                 style = MaterialTheme.typography.labelSmall,
                 color = textColor as Color
             )
+        }
+    }
+}
+
+@Composable
+private fun EmptyCatalogState(
+    title: String,
+    subtitle: String,
+    allowedUserId: Long,
+    onOpenSettings: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Movie,
+                contentDescription = null,
+                modifier = Modifier.size(56.dp),
+                tint = CinemaViolet
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = CinemaTextPrimary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = CinemaTextMuted,
+                textAlign = TextAlign.Center
+            )
+            if (allowedUserId != 0L) {
+                AssistChip(
+                    onClick = onOpenSettings,
+                    label = { Text("Locked to User ID: $allowedUserId") }
+                )
+            }
         }
     }
 }
@@ -440,687 +1151,17 @@ private fun BatteryOptimizationBanner(
     }
 }
 
-@Composable
-private fun SeriesFolderCard(
-    folder: SeriesFolder,
-    downloads: Map<String, DownloadTaskState>,
-    onStartOrResume: (ForwardedMediaItem) -> Unit,
-    onPause: (String) -> Unit,
-    onPlay: (ForwardedMediaItem) -> Unit
-) {
-    var folderExpanded by rememberSaveable(folder.seriesTitle) { mutableStateOf(false) }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = NyxColors.SurfaceContainer),
-        border = BorderStroke(1.dp, NyxColors.OutlineVariant)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Series Folder Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { folderExpanded = !folderExpanded }
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = NyxColors.PrimaryContainer,
-                    border = BorderStroke(1.dp, NyxColors.CobaltBright.copy(alpha = 0.35f)),
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Folder,
-                            contentDescription = null,
-                            tint = NyxColors.CobaltBright,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = folder.seriesTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = NyxColors.TextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = NyxColors.PrimaryContainer.copy(alpha = 0.8f)
-                        ) {
-                            Text(
-                                text = "SERIES",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NyxColors.CobaltSoft,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    val seasonText = if (folder.seasons.size == 1) "1 Season" else "${folder.seasons.size} Seasons"
-                    val epText = if (folder.totalEpisodes == 1) "1 Episode" else "${folder.totalEpisodes} Episodes"
-                    Text(
-                        text = "$seasonText • $epText • ${formatFileSize(folder.totalSizeBytes)}",
-                        style = NyxTextStyles.TabularMono.copy(
-                            fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                            color = NyxColors.TextSecondary
-                        )
-                    )
-                }
-
-                Icon(
-                    imageVector = if (folderExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = if (folderExpanded) "Collapse series" else "Expand series",
-                    tint = NyxColors.TextSecondary
-                )
-            }
-
-            // Expandable Seasons List
-            AnimatedVisibility(visible = folderExpanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    HorizontalDivider(color = NyxColors.OutlineVariant)
-                    folder.seasons.forEach { season ->
-                        SeasonAccordionSection(
-                            seriesTitle = folder.seriesTitle,
-                            season = season,
-                            downloads = downloads,
-                            onStartOrResume = onStartOrResume,
-                            onPause = onPause,
-                            onPlay = onPlay
-                        )
-                    }
-                }
-            }
-        }
+private fun entryKey(entry: MediaLibraryEntry): String {
+    return when (entry) {
+        is MovieEntry -> "movie_${entry.item.itemKey}"
+        is SeriesFolder -> "series_${entry.seriesTitle}"
     }
 }
 
-@Composable
-private fun SeasonAccordionSection(
-    seriesTitle: String,
-    season: SeasonGroup,
-    downloads: Map<String, DownloadTaskState>,
-    onStartOrResume: (ForwardedMediaItem) -> Unit,
-    onPause: (String) -> Unit,
-    onPlay: (ForwardedMediaItem) -> Unit
-) {
-    var seasonExpanded by rememberSaveable("${seriesTitle}_s${season.seasonNumber}") {
-        mutableStateOf(false)
-    }
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = NyxColors.SurfaceDim,
-        border = BorderStroke(1.dp, NyxColors.OutlineVariant),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { seasonExpanded = !seasonExpanded }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Season ${season.seasonNumber}",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = NyxColors.TextPrimary
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val countLabel = if (season.episodes.size == 1) {
-                        "1 ep"
-                    } else {
-                        "${season.episodes.size} eps"
-                    }
-                    Text(
-                        text = countLabel,
-                        style = NyxTextStyles.TabularMono.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            color = NyxColors.AzureBright
-                        )
-                    )
-                    Icon(
-                        imageVector = if (seasonExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = if (seasonExpanded) "Collapse season" else "Expand season",
-                        tint = NyxColors.TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = seasonExpanded) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    season.episodes.forEach { episode ->
-                        EpisodeRow(
-                            episode = episode,
-                            taskState = downloads[episode.item.itemKey],
-                            onStartOrResume = { onStartOrResume(episode.item) },
-                            onPause = { onPause(episode.item.itemKey) },
-                            onPlay = { onPlay(episode.item) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EpisodeRow(
-    episode: EpisodeItem,
-    taskState: DownloadTaskState?,
-    onStartOrResume: () -> Unit,
-    onPause: () -> Unit,
-    onPlay: () -> Unit
-) {
-    val item = episode.item
-    val status = taskState?.status ?: DownloadStatus.Idle
-
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = NyxColors.SurfaceContainer,
-        border = BorderStroke(1.dp, NyxColors.OutlineVariant),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = episode.episodeTitle,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = NyxColors.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = formatFileSize(item.fileSize),
-                        style = NyxTextStyles.TabularMono.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            color = NyxColors.TextSecondary
-                        )
-                    )
-                }
-                MediaStatusBadge(status = status, speedBytesPerSec = taskState?.speedBytesPerSec ?: 0L)
-            }
-
-            MediaProgressAndErrors(item = item, taskState = taskState)
-            MediaActionRow(
-                status = status,
-                onStartOrResume = onStartOrResume,
-                onPause = onPause,
-                onPlay = onPlay
-            )
-        }
-    }
-}
-
-@Composable
-private fun MovieItemCard(
-    movie: MovieEntry,
-    taskState: DownloadTaskState?,
-    onStartOrResume: () -> Unit,
-    onPause: () -> Unit,
-    onPlay: () -> Unit
-) {
-    val item = movie.item
-    val status = taskState?.status ?: DownloadStatus.Idle
-    val speedBytesPerSec = taskState?.speedBytesPerSec ?: 0L
-    val ext = item.fileName.substringAfterLast('.', "").uppercase(Locale.US)
-    val metaLine = buildString {
-        append(formatFileSize(item.fileSize))
-        if (ext.isNotBlank()) append(" • $ext")
-    }
-
-    val cardBg = if (status is DownloadStatus.Completed) {
-        NyxColors.SurfaceContainerHigh
-    } else {
-        NyxColors.SurfaceContainer
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = cardBg),
-        border = BorderStroke(1.dp, NyxColors.OutlineVariant)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = movie.cleanTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = NyxColors.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = metaLine,
-                        style = NyxTextStyles.TabularMono.copy(
-                            fontSize = MaterialTheme.typography.bodySmall.fontSize,
-                            color = NyxColors.TextSecondary
-                        )
-                    )
-                    MediaStatusBadge(status = status, speedBytesPerSec = speedBytesPerSec)
-                }
-            }
-
-            MediaProgressAndErrors(item = item, taskState = taskState)
-            MediaActionRow(
-                status = status,
-                onStartOrResume = onStartOrResume,
-                onPause = onPause,
-                onPlay = onPlay
-            )
-        }
-    }
-}
-
-@Composable
-private fun MediaStatusBadge(
-    status: DownloadStatus,
-    speedBytesPerSec: Long
-) {
-    when (status) {
-        is DownloadStatus.Downloading -> {
-            val mbPerSec = speedBytesPerSec / (1024.0 * 1024.0)
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = NyxColors.SecondaryContainer,
-                border = BorderStroke(1.dp, NyxColors.Azure.copy(alpha = 0.35f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = null,
-                        tint = NyxColors.AzureBright,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%.1f MB/s", mbPerSec),
-                        style = NyxTextStyles.TabularMono.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            color = NyxColors.AzureBright
-                        )
-                    )
-                }
-            }
-        }
-
-        is DownloadStatus.FloodWait -> {
-            val waitSec = ((status.resumeAtEpochMs - System.currentTimeMillis()) / 1000L)
-                .coerceAtLeast(1L)
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = NyxColors.AmberContainer,
-                border = BorderStroke(1.dp, NyxColors.AmberTag.copy(alpha = 0.4f))
-            ) {
-                Text(
-                    text = "FloodWait ${waitSec}s",
-                    style = NyxTextStyles.TabularMono.copy(
-                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                        color = NyxColors.OnAmberContainer
-                    ),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-        }
-
-        is DownloadStatus.Completed -> {
-            Surface(
-                color = NyxColors.TertiaryContainer,
-                shape = RoundedCornerShape(50),
-                border = BorderStroke(1.dp, NyxColors.Mint.copy(alpha = 0.4f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = NyxColors.OnTertiaryContainer
-                    )
-                    Text(
-                        text = "Saved to Downloads",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NyxColors.OnTertiaryContainer
-                    )
-                }
-            }
-        }
-
-        is DownloadStatus.Paused -> {
-            Surface(
-                color = NyxColors.PrimaryContainer,
-                shape = RoundedCornerShape(50)
-            ) {
-                Text(
-                    text = "Paused",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NyxColors.CobaltSoft,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-        }
-
-        is DownloadStatus.Idle -> {
-            Surface(
-                color = NyxColors.PrimaryContainer.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(50)
-            ) {
-                Text(
-                    text = "Forwarded • Ready",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NyxColors.CobaltSoft,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-        }
-
-        is DownloadStatus.Error -> Unit
-    }
-}
-
-@Composable
-private fun MediaProgressAndErrors(
-    item: ForwardedMediaItem,
-    taskState: DownloadTaskState?
-) {
-    val status = taskState?.status ?: DownloadStatus.Idle
-    val downloadedBytes = taskState?.downloadedBytes ?: 0L
-
-    if (status is DownloadStatus.Downloading ||
-        status is DownloadStatus.Paused ||
-        status is DownloadStatus.FloodWait
-    ) {
-        val progress = taskState?.progress ?: 0f
-        val pct = (progress * 100f).toInt().coerceIn(0, 100)
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(NyxColors.SurfaceDim)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(NyxColors.Cobalt, NyxColors.Azure)
-                            )
-                        )
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "$pct%",
-                    style = NyxTextStyles.TabularMono.copy(
-                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                        color = NyxColors.AzureBright
-                    )
-                )
-                Text(
-                    text = "${formatFileSize(downloadedBytes)} / ${formatFileSize(item.fileSize)}",
-                    style = NyxTextStyles.TabularMono.copy(
-                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                        color = NyxColors.TextSecondary
-                    )
-                )
-            }
-        }
-    }
-
-    if (status is DownloadStatus.Error) {
-        Text(
-            text = status.message,
-            style = MaterialTheme.typography.bodySmall,
-            color = NyxColors.ErrorRed
-        )
-    }
-}
-
-@Composable
-private fun MediaActionRow(
-    status: DownloadStatus,
-    onStartOrResume: () -> Unit,
-    onPause: () -> Unit,
-    onPlay: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        when (status) {
-            is DownloadStatus.Downloading, is DownloadStatus.FloodWait -> {
-                Surface(
-                    onClick = onPause,
-                    shape = RoundedCornerShape(12.dp),
-                    color = NyxColors.SurfaceContainerHigh,
-                    border = BorderStroke(1.dp, NyxColors.OutlineVariant),
-                    modifier = Modifier.size(width = 44.dp, height = 40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Pause,
-                            contentDescription = "Pause download",
-                            tint = NyxColors.TextPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                Button(
-                    onClick = onPlay,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NyxColors.CobaltPrimary,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, NyxColors.CobaltBright.copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Stream Now", fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            is DownloadStatus.Paused -> {
-                Surface(
-                    onClick = onStartOrResume,
-                    shape = RoundedCornerShape(12.dp),
-                    color = NyxColors.SurfaceContainerHighest,
-                    border = BorderStroke(1.dp, NyxColors.OutlineVariant),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = null,
-                            tint = NyxColors.TextPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Resume",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = NyxColors.TextPrimary
-                        )
-                    }
-                }
-                Button(
-                    onClick = onPlay,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NyxColors.CobaltPrimary,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, NyxColors.CobaltBright.copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Stream", fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            is DownloadStatus.Completed -> {
-                Button(
-                    onClick = onPlay,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NyxColors.CobaltPrimary,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, NyxColors.CobaltBright.copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Play", fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            is DownloadStatus.Idle, is DownloadStatus.Error -> {
-                Surface(
-                    onClick = onStartOrResume,
-                    shape = RoundedCornerShape(12.dp),
-                    color = NyxColors.SurfaceContainerHighest,
-                    border = BorderStroke(1.dp, NyxColors.OutlineVariant),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = null,
-                            tint = NyxColors.TextPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (status is DownloadStatus.Error) "Retry" else "Download",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = NyxColors.TextPrimary
-                        )
-                    }
-                }
-                Button(
-                    onClick = onPlay,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = NyxColors.CobaltPrimary,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, NyxColors.CobaltBright.copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Stream", fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
+private fun firstPlayableItem(entry: MediaLibraryEntry): ForwardedMediaItem? {
+    return when (entry) {
+        is MovieEntry -> entry.item
+        is SeriesFolder -> entry.seasons.firstOrNull()?.episodes?.firstOrNull()?.item
     }
 }
 
