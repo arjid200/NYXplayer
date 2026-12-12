@@ -1035,7 +1035,18 @@ private fun ActivePosterCard(
     val cleanTitle = item.fileName.substringBeforeLast('.')
     val palette = remember(cleanTitle) { posterPaletteForTitle(cleanTitle) }
     val speedMb = taskState.speedBytesPerSec / (1024.0 * 1024.0)
-    val eta = EtaFormatter.formatEta(item.fileSize, taskState.downloadedBytes, taskState.speedBytesPerSec)
+    val eta = when (val st = taskState.status) {
+        is DownloadStatus.Paused -> "Paused"
+        is DownloadStatus.FloodWait -> {
+            val sec = ((st.resumeAtEpochMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(1L)
+            "Rate limited (${sec}s)"
+        }
+        else -> EtaFormatter.formatEta(
+            item.fileSize,
+            taskState.downloadedBytes,
+            taskState.speedBytesPerSec
+        )
+    }
 
     Card(
         modifier = modifier
