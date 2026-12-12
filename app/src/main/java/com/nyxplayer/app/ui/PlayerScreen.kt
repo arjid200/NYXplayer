@@ -129,13 +129,14 @@ import com.nyxplayer.app.player.TdlibStreamingDataSource
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.tdlib.TdlibManager
 import com.nyxplayer.app.ui.theme.AppleTvColors
+import com.nyxplayer.app.ui.theme.liquidGlass
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val AppleGlassPillBg = Color(0xFF1C1C1E).copy(alpha = 0.72f)
-private val AppleGlassPillBorder = Color.White.copy(alpha = 0.14f)
+private val AppleGlassPillBg = AppleTvColors.LiquidGlassBg
+private val AppleGlassPillBorder = AppleTvColors.LiquidGlassTopBorder
 
 private enum class AspectMode(val shortLabel: String, val toastLabel: String, val resizeMode: Int) {
     FIT("Fit", "Original Aspect", AspectRatioFrameLayout.RESIZE_MODE_FIT),
@@ -591,28 +592,26 @@ fun PlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            onClick = onBack,
-                            color = AppleGlassPillBg,
-                            shape = CircleShape,
-                            border = BorderStroke(0.5.dp, AppleGlassPillBorder),
-                            modifier = Modifier.size(36.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .liquidGlass(CircleShape)
+                                .clickable(onClick = onBack),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close Player",
-                                    tint = AppleTvColors.TextPrimary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close Player",
+                                tint = AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
 
-                        Surface(
-                            color = AppleGlassPillBg,
-                            shape = CircleShape,
-                            border = BorderStroke(0.5.dp, AppleGlassPillBorder),
-                            modifier = Modifier.height(36.dp)
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .liquidGlass(CircleShape),
+                            contentAlignment = Alignment.Center
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -673,78 +672,69 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f)
-                        Surface(
-                            onClick = {
-                                val nextIndex = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
-                                playbackSpeed = speeds[nextIndex]
-                            },
-                            color = AppleGlassPillBg,
-                            shape = CircleShape,
-                            border = BorderStroke(0.5.dp, AppleGlassPillBorder),
-                            modifier = Modifier.height(36.dp)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 12.dp)
-                            ) {
-                                val label = if (playbackSpeed == 1.0f) "1x" else "${playbackSpeed}x".removeSuffix(".0x") + if (playbackSpeed == 2.0f) "x" else ""
-                                Text(
-                                    text = when (playbackSpeed) {
-                                        1.0f -> "1x"
-                                        1.25f -> "1.25x"
-                                        1.5f -> "1.5x"
-                                        2.0f -> "2x"
-                                        else -> "${playbackSpeed}x"
-                                    },
-                                    color = AppleTvColors.TextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-
-                        Surface(
-                            onClick = { isLocked = true },
-                            color = AppleGlassPillBg,
-                            shape = CircleShape,
-                            border = BorderStroke(0.5.dp, AppleGlassPillBorder),
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.LockOpen,
-                                    contentDescription = "Lock Controls",
-                                    tint = AppleTvColors.TextPrimary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
-
-                        Surface(
-                            onClick = {
-                                activity?.requestedOrientation = if (isLandscape) {
-                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                                } else {
-                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .liquidGlass(CircleShape)
+                                .clickable {
+                                    val nextIndex = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
+                                    playbackSpeed = speeds[nextIndex]
                                 }
-                            },
-                            color = AppleGlassPillBg,
-                            shape = CircleShape,
-                            border = BorderStroke(0.5.dp, AppleGlassPillBorder),
-                            modifier = Modifier.size(36.dp)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (isLandscape) {
-                                        Icons.Rounded.FullscreenExit
+                            Text(
+                                text = when (playbackSpeed) {
+                                    1.0f -> "1x"
+                                    1.25f -> "1.25x"
+                                    1.5f -> "1.5x"
+                                    2.0f -> "2x"
+                                    else -> "${playbackSpeed}x"
+                                },
+                                color = AppleTvColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .liquidGlass(CircleShape)
+                                .clickable { isLocked = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LockOpen,
+                                contentDescription = "Lock Controls",
+                                tint = AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .liquidGlass(CircleShape)
+                                .clickable {
+                                    activity?.requestedOrientation = if (isLandscape) {
+                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                                     } else {
-                                        Icons.Rounded.Fullscreen
-                                    },
-                                    contentDescription = "Toggle Orientation",
-                                    tint = AppleTvColors.TextPrimary,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
+                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isLandscape) {
+                                    Icons.Rounded.FullscreenExit
+                                } else {
+                                    Icons.Rounded.Fullscreen
+                                },
+                                contentDescription = "Toggle Orientation",
+                                tint = AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
                 }

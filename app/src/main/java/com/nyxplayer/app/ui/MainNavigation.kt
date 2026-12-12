@@ -27,17 +27,20 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.PlayCircleFilled
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
+import com.nyxplayer.app.ui.theme.liquidGlass
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -77,7 +80,7 @@ enum class AppleTvTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    WATCH_NOW("Watch Now", Icons.Rounded.PlayCircleFilled, Icons.Outlined.PlayCircle),
+    WATCH_NOW("Home", Icons.Rounded.Home, Icons.Outlined.Home),
     MOVIES("Movies", Icons.Rounded.Movie, Icons.Outlined.Movie),
     TV_SHOWS("TV Shows", Icons.Rounded.Tv, Icons.Outlined.Tv),
     LIBRARY("Library", Icons.Rounded.VideoLibrary, Icons.Outlined.VideoLibrary),
@@ -105,6 +108,7 @@ fun MainNavigation(
     onPlayMedia: (ForwardedMediaItem) -> Unit,
     onPlayLocalFile: (LocalMediaFile) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenBotSetup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -307,6 +311,7 @@ fun MainNavigation(
                             showBatteryBanner = !isIgnoringBattery && !batteryBannerDismissed,
                             onDismissBatteryBanner = onDismissBatteryBanner,
                             onOpenSettings = onOpenSettings,
+                            onOpenBotSetup = onOpenBotSetup,
                             onOpenDetail = openDetail,
                             onPlayItem = playItemSmart,
                             onStartOrResumeDownload = onStartOrResumeDownload,
@@ -409,65 +414,115 @@ private fun AppleTvFloatingBottomBar(
     activeDownloadsCount: Int,
     onSelectTab: (AppleTvTab) -> Unit
 ) {
-    Column(
+    val mainTabs = remember {
+        listOf(
+            AppleTvTab.WATCH_NOW,
+            AppleTvTab.MOVIES,
+            AppleTvTab.TV_SHOWS,
+            AppleTvTab.LIBRARY
+        )
+    }
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF1C1C1E).copy(alpha = 0.86f))
             .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        HorizontalDivider(thickness = 0.5.dp, color = AppleTvColors.BottomBarBorder)
+        // Left/Center Main Floating Liquid Glass Pill (4 tabs)
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(58.dp)
-                .padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
+                .weight(1f)
+                .height(62.dp)
+                .liquidGlass(CircleShape)
+                .padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AppleTvTab.entries.forEach { tab ->
+            mainTabs.forEach { tab ->
                 val selected = currentTab == tab
                 val tint = if (selected) AppleTvColors.TextPrimary else AppleTvColors.TextSecondary
                 val interactionSource = remember { MutableInteractionSource() }
 
-                Column(
+                Box(
                     modifier = Modifier
                         .weight(1f)
+                        .height(50.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+                            CircleShape
+                        )
                         .clickable(
                             interactionSource = interactionSource,
                             indication = null,
                             onClick = { onSelectTab(tab) }
-                        )
-                        .padding(vertical = 6.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box {
-                        Icon(
-                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(23.dp)
-                        )
-                        if (tab == AppleTvTab.LIBRARY && activeDownloadsCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 5.dp, y = (-2).dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(AppleTvColors.Emerald)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Box {
+                            Icon(
+                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = tint,
+                                modifier = Modifier.size(22.dp)
                             )
+                            if (tab == AppleTvTab.LIBRARY && activeDownloadsCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 5.dp, y = (-2).dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(AppleTvColors.Emerald)
+                                )
+                            }
                         }
+                        Text(
+                            text = tab.label,
+                            fontSize = 10.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = tint,
+                            maxLines = 1
+                        )
                     }
-                    Text(
-                        text = tab.label,
-                        fontSize = 10.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = tint,
-                        maxLines = 1
-                    )
                 }
             }
+        }
+
+        Spacer(Modifier.width(10.dp))
+
+        // Right Detached Circular Search Button
+        val searchSelected = currentTab == AppleTvTab.SEARCH
+        val searchInteraction = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .size(62.dp)
+                .liquidGlass(
+                    shape = CircleShape,
+                    backgroundColor = if (searchSelected) {
+                        Color.White.copy(alpha = 0.22f)
+                    } else {
+                        AppleTvColors.LiquidGlassBg
+                    }
+                )
+                .clickable(
+                    interactionSource = searchInteraction,
+                    indication = null,
+                    onClick = { onSelectTab(AppleTvTab.SEARCH) }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = "Search",
+                tint = AppleTvColors.TextPrimary,
+                modifier = Modifier.size(24.dp)
+            )
         }
     }
 }

@@ -383,7 +383,8 @@ class MainActivity : ComponentActivity() {
                                 onPlayLocalFile = { local ->
                                     activeLocalFileUri = local.mediaStoreUri.toString()
                                 },
-                                onOpenSettings = { isShowingSettings = true }
+                                onOpenSettings = { isShowingSettings = true },
+                                onOpenBotSetup = { isEditingSettings = true }
                             )
                         }
                     }

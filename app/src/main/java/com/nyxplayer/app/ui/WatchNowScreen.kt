@@ -4,6 +4,18 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Shadow
+import com.nyxplayer.app.ui.theme.liquidGlass
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -87,6 +99,7 @@ fun WatchNowScreen(
     showBatteryBanner: Boolean,
     onDismissBatteryBanner: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenBotSetup: () -> Unit,
     onOpenDetail: (MediaLibraryEntry, Int?) -> Unit,
     onPlayItem: (ForwardedMediaItem) -> Unit,
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
@@ -110,7 +123,8 @@ fun WatchNowScreen(
                 AppleTvWatchNowHeader(
                     connectionState = connectionState,
                     allowedUserId = allowedUserId,
-                    onOpenSettings = onOpenSettings
+                    onOpenSettings = onOpenSettings,
+                    onOpenBotSetup = onOpenBotSetup
                 )
                 AppleTvEmptyState(
                     title = "No Media Yet",
@@ -303,6 +317,56 @@ fun WatchNowScreen(
                     }
                 }
 
+                // Shelf: Top 10 in NyxPlayer > (Vertical 2:3 Poster Cards with Rank Numbers)
+                if (groupedLibrary.allEntries.isNotEmpty()) {
+                    item(key = "shelf_top_10", contentType = "top10_shelf") {
+                        val top10Entries = remember(groupedLibrary.allEntries) {
+                            groupedLibrary.allEntries.take(10)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Top 10 in NyxPlayer",
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AppleTvColors.TextPrimary
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = AppleTvColors.TextSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                items(
+                                    items = top10Entries.withIndex().toList(),
+                                    key = { "top10_${entryKey(it.value)}" },
+                                    contentType = { "top10_card" }
+                                ) { (index, entry) ->
+                                    Top10PosterCard(
+                                        rank = index + 1,
+                                        entry = entry,
+                                        onClick = { onOpenDetail(entry, null) },
+                                        modifier = Modifier.animateItem(
+                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Shelf 3: Recently Added TV Series
                 if (groupedLibrary.seriesFolders.isNotEmpty()) {
                     item(key = "shelf_tv_series", contentType = "shelf") {
@@ -385,7 +449,8 @@ fun WatchNowScreen(
             AppleTvWatchNowHeader(
                 connectionState = connectionState,
                 allowedUserId = allowedUserId,
-                onOpenSettings = onOpenSettings
+                onOpenSettings = onOpenSettings,
+                onOpenBotSetup = onOpenBotSetup
             )
         }
     }
@@ -395,8 +460,11 @@ fun WatchNowScreen(
 private fun AppleTvWatchNowHeader(
     connectionState: ConnectionState,
     allowedUserId: Long,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenBotSetup: () -> Unit
 ) {
+    var profileMenuExpanded by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -414,30 +482,33 @@ private fun AppleTvWatchNowHeader(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Watch Now",
-                fontSize = 30.sp,
+                text = "Home",
+                fontSize = 32.sp,
                 fontWeight = FontWeight.Bold,
-                color = AppleTvColors.TextPrimary
+                color = AppleTvColors.TextPrimary,
+                style = androidx.compose.ui.text.TextStyle(
+                    shadow = Shadow(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        blurRadius = 10f
+                    )
+                )
             )
 
             Box {
-                Surface(
-                    onClick = onOpenSettings,
-                    shape = CircleShape,
-                    color = AppleTvColors.FrostedGlass,
-                    border = BorderStroke(0.5.dp, AppleTvColors.FrostedBorder),
+                Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .bounceClick(targetScale = 0.92f)
+                        .size(38.dp)
+                        .liquidGlass(CircleShape)
+                        .clickable { profileMenuExpanded = true }
+                        .bounceClick(targetScale = 0.92f),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Person,
-                            contentDescription = "Settings & Bot Profile",
-                            tint = AppleTvColors.TextPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Person,
+                        contentDescription = "Profile & Settings",
+                        tint = AppleTvColors.TextPrimary,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
                 val dotColor = when {
                     connectionState is ConnectionState.Connected && allowedUserId > 0L -> AppleTvColors.Emerald
@@ -455,6 +526,128 @@ private fun AppleTvWatchNowHeader(
                         .clip(CircleShape)
                         .background(dotColor)
                 )
+
+                // Apple TV Frosted-Glass Popover Menu
+                DropdownMenu(
+                    expanded = profileMenuExpanded,
+                    onDismissRequest = { profileMenuExpanded = false },
+                    containerColor = Color.Transparent,
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .width(228.dp)
+                            .liquidGlass(RoundedCornerShape(18.dp))
+                    ) {
+                        // Row 1: User Avatar + Bot/User Name + Green Active Dot
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = AppleTvColors.TextPrimary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (allowedUserId > 0L) "NyxUser • ID Locked" else "NyxUser • Unlocked",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppleTvColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when (connectionState) {
+                                        is ConnectionState.Connected -> "Telegram Bot Active"
+                                        is ConnectionState.Connecting -> "Connecting..."
+                                        is ConnectionState.Error -> "Connection Error"
+                                        is ConnectionState.NoCredentials -> "Setup Required"
+                                    },
+                                    fontSize = 11.sp,
+                                    color = AppleTvColors.TextSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                        }
+
+                        HorizontalDivider(thickness = 1.dp, color = Color.White.copy(alpha = 0.10f))
+
+                        // Row 2: Bot & User ID Lock
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    profileMenuExpanded = false
+                                    onOpenBotSetup()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Bot & User ID Lock",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppleTvColors.TextPrimary
+                            )
+                        }
+
+                        HorizontalDivider(thickness = 1.dp, color = Color.White.copy(alpha = 0.10f))
+
+                        // Row 3: App & Storage Settings
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    profileMenuExpanded = false
+                                    onOpenSettings()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = null,
+                                tint = AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "App & Storage Settings",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppleTvColors.TextPrimary
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -469,6 +662,7 @@ private fun AppleTvHeroPager(
     onOpenDetails: (MediaLibraryEntry) -> Unit
 ) {
     val pagerState = rememberPagerState(pageCount = { entries.size })
+    var isHeroMuted by remember { mutableStateOf(true) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -478,23 +672,36 @@ private fun AppleTvHeroPager(
             state = pagerState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(460.dp)
+                .height(500.dp)
         ) { page ->
             val entry = entries[page]
             val title = when (entry) {
                 is MovieEntry -> entry.cleanTitle
                 is SeriesFolder -> entry.seriesTitle
             }
-            val metadataLine = remember(entry) {
+            val techTags = remember(entry) {
+                when (entry) {
+                    is MovieEntry -> EtaFormatter.extractTechnicalTags(entry.item.fileName)
+                    is SeriesFolder -> entry.seasons.firstOrNull()?.episodes?.firstOrNull()?.item?.let {
+                        EtaFormatter.extractTechnicalTags(it.fileName)
+                    } ?: emptyList()
+                }
+            }
+            val metadataLine = remember(entry, techTags) {
                 when (entry) {
                     is MovieEntry -> {
-                        val tags = EtaFormatter.extractTechnicalTags(entry.item.fileName)
-                        (listOf("Movie") + tags.take(2) + formatFileSize(entry.item.fileSize))
-                            .joinToString(" • ")
+                        (listOf("Movie") + techTags.take(2)).joinToString(" • ")
                     }
                     is SeriesFolder -> {
-                        "TV Series • ${entry.seasons.size} Seasons • ${entry.totalEpisodes} Episodes"
+                        val tags = listOf("TV Show") + techTags.take(2)
+                        tags.joinToString(" • ")
                     }
+                }
+            }
+            val statusSubLine = remember(entry, page) {
+                when (entry) {
+                    is MovieEntry -> "#${page + 1} in Your Library • ${formatFileSize(entry.item.fileSize)}"
+                    is SeriesFolder -> "#${page + 1} in Your Library • ${entry.seasons.size} Seasons • ${entry.totalEpisodes} Eps"
                 }
             }
             val artworkPath = remember(entry) {
@@ -542,7 +749,7 @@ private fun AppleTvHeroPager(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.Black.copy(alpha = 0.25f),
+                                    Color.Black.copy(alpha = 0.28f),
                                     Color.Transparent,
                                     Color.Black.copy(alpha = 0.72f),
                                     AppleTvColors.Background
@@ -555,34 +762,103 @@ private fun AppleTvHeroPager(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 18.dp),
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Left-aligned circular 36.dp Mute/Unmute Speaker glass pill
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .size(36.dp)
+                                .liquidGlass(CircleShape)
+                                .clickable { isHeroMuted = !isHeroMuted },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isHeroMuted) {
+                                    Icons.AutoMirrored.Rounded.VolumeOff
+                                } else {
+                                    Icons.AutoMirrored.Rounded.VolumeUp
+                                },
+                                contentDescription = if (isHeroMuted) "Unmute Preview" else "Mute Preview",
+                                tint = AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    // Centered "New" translucent glass pill badge
+                    Box(
+                        modifier = Modifier
+                            .liquidGlass(CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "New",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppleTvColors.TextPrimary
+                        )
+                    }
+
+                    // Large uppercase cinema-style title
                     Text(
-                        text = title,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = title.uppercase(Locale.US),
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.5.sp,
                         color = AppleTvColors.TextPrimary,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = metadataLine,
-                        style = NyxTextStyles.TabularMono.copy(
+
+                    // Centered metadata line: tv+ badge + Movie / TV Show • 1080p • HEVC
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "tv+",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AppleTvColors.TextPrimary
+                            )
+                        }
+                        Text(
+                            text = metadataLine,
                             fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = AppleTvColors.MetadataLight,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Text(
+                        text = statusSubLine,
+                        style = NyxTextStyles.TabularMono.copy(
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = AppleTvColors.TextSecondary
                         ),
                         textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 1
                     )
 
+                    Spacer(Modifier.height(2.dp))
+
+                    // Hero Action Row: Wide crisp white Play pill (170.dp x 46.dp) + 46.dp circular Liquid Glass button
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
@@ -593,7 +869,7 @@ private fun AppleTvHeroPager(
                                 contentColor = AppleTvColors.Background
                             ),
                             modifier = Modifier
-                                .weight(1f)
+                                .width(170.dp)
                                 .height(46.dp)
                                 .bounceClick(targetScale = 0.96f)
                         ) {
@@ -604,53 +880,57 @@ private fun AppleTvHeroPager(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isSaved) "Play" else "Stream",
+                                text = "Play",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
 
-                        Surface(
-                            onClick = {
-                                if (isSaved) onOpenDetails(entry) else onDownloadOrToggleEntry(entry)
-                            },
-                            shape = CircleShape,
-                            color = AppleTvColors.GlassButtonBg,
-                            border = BorderStroke(0.5.dp, AppleTvColors.FrostedBorder),
+                        Box(
                             modifier = Modifier
                                 .size(46.dp)
-                                .bounceClick(targetScale = 0.94f)
+                                .liquidGlass(CircleShape)
+                                .clickable {
+                                    if (isSaved) onOpenDetails(entry) else onDownloadOrToggleEntry(entry)
+                                }
+                                .bounceClick(targetScale = 0.94f),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = when {
-                                        isSaved -> Icons.Rounded.Check
-                                        isDownloading -> Icons.Rounded.Pause
-                                        entry is SeriesFolder -> Icons.Rounded.Add
-                                        else -> Icons.Rounded.Download
-                                    },
-                                    contentDescription = if (isSaved) "Downloaded" else "Download",
-                                    tint = if (isSaved) AppleTvColors.Emerald else AppleTvColors.TextPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = when {
+                                    isSaved -> Icons.Rounded.Check
+                                    isDownloading -> Icons.Rounded.Pause
+                                    entry is SeriesFolder -> Icons.Rounded.Add
+                                    else -> Icons.Rounded.Download
+                                },
+                                contentDescription = if (isSaved) "Downloaded" else "Download",
+                                tint = if (isSaved) AppleTvColors.Emerald else AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
             }
         }
 
+        // Apple TV Page Indicator Dots (elongated 18.dp x 5.dp active pill, 5.dp circles)
         if (entries.size > 1) {
             Row(
-                modifier = Modifier.padding(top = 6.dp),
+                modifier = Modifier.padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 repeat(entries.size) { idx ->
                     val active = pagerState.currentPage == idx
+                    val dotWidth by animateDpAsState(
+                        targetValue = if (active) 18.dp else 5.dp,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "heroDotWidth"
+                    )
                     Box(
                         modifier = Modifier
-                            .size(if (active) 6.dp else 5.dp)
+                            .width(dotWidth)
+                            .height(5.dp)
                             .clip(CircleShape)
                             .background(
                                 if (active) AppleTvColors.TextPrimary
@@ -659,6 +939,88 @@ private fun AppleTvHeroPager(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun Top10PosterCard(
+    rank: Int,
+    entry: MediaLibraryEntry,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val title = when (entry) {
+        is MovieEntry -> entry.cleanTitle
+        is SeriesFolder -> entry.seriesTitle
+    }
+    val artworkPath = remember(entry) {
+        when (entry) {
+            is MovieEntry -> MediaGroupingEngine.resolveArtworkPath(entry.item)
+            is SeriesFolder -> entry.posterPath
+        }
+    }
+    val palette = remember(title) { posterPaletteForTitle(title) }
+
+    Column(
+        modifier = modifier
+            .width(135.dp)
+            .clickable(onClick = onClick)
+            .bounceClick(targetScale = 0.96f),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(135.dp)
+                .height(200.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(AppleTvColors.CardSurface)
+        ) {
+            ArtworkBackdrop(
+                artworkPath = artworkPath,
+                fallbackColors = palette,
+                contentDescription = title,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.45f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+            )
+            Text(
+                text = rank.toString(),
+                fontSize = 36.sp,
+                fontWeight = FontWeight.Black,
+                color = AppleTvColors.TextPrimary,
+                style = androidx.compose.ui.text.TextStyle(
+                    shadow = Shadow(
+                        color = Color.Black.copy(alpha = 0.85f),
+                        blurRadius = 12f
+                    )
+                ),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AppleTvColors.TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+            )
         }
     }
 }

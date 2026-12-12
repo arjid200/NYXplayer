@@ -68,6 +68,7 @@ import com.nyxplayer.app.media.SeriesFolder
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.ui.theme.AppleTvColors
 import com.nyxplayer.app.ui.theme.NyxTextStyles
+import com.nyxplayer.app.ui.theme.liquidGlass
 import java.util.Locale
 
 @Composable
@@ -448,43 +449,37 @@ fun DetailScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                onClick = onBack,
-                shape = CircleShape,
-                color = AppleTvColors.FrostedGlass,
-                border = BorderStroke(0.5.dp, AppleTvColors.FrostedBorder),
+            Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .bounceClick(targetScale = 0.92f)
+                    .size(38.dp)
+                    .liquidGlass(CircleShape)
+                    .clickable(onClick = onBack)
+                    .bounceClick(targetScale = 0.92f),
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        tint = AppleTvColors.TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = AppleTvColors.TextPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
 
             Box {
-                Surface(
-                    onClick = { menuExpanded = true },
-                    shape = CircleShape,
-                    color = AppleTvColors.FrostedGlass,
-                    border = BorderStroke(0.5.dp, AppleTvColors.FrostedBorder),
+                Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .bounceClick(targetScale = 0.92f)
+                        .size(38.dp)
+                        .liquidGlass(CircleShape)
+                        .clickable { menuExpanded = true }
+                        .bounceClick(targetScale = 0.92f),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreHoriz,
-                            contentDescription = "More options",
-                            tint = AppleTvColors.TextPrimary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = "More options",
+                        tint = AppleTvColors.TextPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
 
                 DropdownMenu(
