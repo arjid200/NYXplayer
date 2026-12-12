@@ -49,6 +49,13 @@ class MediaSecurityValidatorTest {
         assertEquals("clean_name.mp4", MediaSecurityValidator.sanitizeFileName("..clean..name.mp4"))
         assertEquals("movie.mp4", MediaSecurityValidator.sanitizeFileName("movie\u0000\u0007.mp4"))
         assertEquals("video.mp4", MediaSecurityValidator.sanitizeFileName("../.."))
+        assertEquals(
+            "Spider-Man_ No Way Home.mkv",
+            MediaSecurityValidator.sanitizeFileName("Spider-Man: No Way Home?*\"<>|.mkv".replace("?*\"<>|", ""))
+        )
+        val fatSanitized = MediaSecurityValidator.sanitizeFileName("Show: S01*E01? \"Pilot\" <1080p> | x265.mkv")
+        assertFalse(fatSanitized.any { it in setOf(':', '*', '?', '"', '<', '>', '|', '/', '\\') })
+        assertTrue(fatSanitized.endsWith(".mkv"))
     }
 
     @Test

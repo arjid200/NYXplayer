@@ -703,14 +703,21 @@ class ChunkDownloadManager private constructor(
             val outputName = MediaSecurityValidator.sanitizeFileName(
                 targetFileNameOverride ?: initialItem.fileName
             )
-            val publishedLocation = publishToDownloads(sourceFile, initialItem, outputName)
+            val resolvedMime = resolveVideoMimeType(outputName, initialItem.mimeType)
+            val publishedResult = publishToDownloads(sourceFile, outputName, resolvedMime)
             metaFile.delete()
+            // Only delete TDLib's internal copy after verifying the public/selected folder copy succeeded
             manager.sendRequest(TdApi.DeleteFile(finalFile.id))
-            localLibraryManager?.scanLibrary()
+            localLibraryManager?.onFilePublished(
+                uri = publishedResult.uri,
+                displayName = outputName,
+                sizeBytes = publishedResult.verifiedBytes,
+                mimeType = resolvedMime
+            )
 
             updateTask(key, initialItem) {
                 it.copy(
-                    status = DownloadStatus.Completed(publishedLocation),
+                    status = DownloadStatus.Completed(publishedResult.uri.toString()),
                     downloadedBytes = initialItem.fileSize,
                     speedBytesPerSec = 0L
                 )
@@ -767,21 +774,100 @@ class ChunkDownloadManager private constructor(
         }
     }
 
+    private data class PublishedExport(
+        val uri: Uri,
+        val verifiedBytes: Long
+    )
+
+    private fun resolveVideoMimeType(fileName: String, fallbackMime: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase(java.util.Locale.US)
+        return when (ext) {
+            "mp4", "m4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "avi" -> "video/x-msvideo"
+            "mov" -> "video/quicktime"
+            "ts" -> "video/mp2t"
+            "flv" -> "video/x-flv"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                ?: fallbackMime.takeIf { it.startsWith("video/", ignoreCase = true) }
+                ?: "video/mp4"
+        }
+    }
+
+    private fun copyStreamBuffered(sourceFile: File, out: java.io.OutputStream): Long {
+        var totalCopied = 0L
+        val buffer = ByteArray(256 * 1024)
+        FileInputStream(sourceFile).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+                totalCopied += read
+            }
+        }
+        out.flush()
+        return totalCopied
+    }
+
+    private fun verifyPublishedUriSize(
+        resolver: android.content.ContentResolver,
+        uri: Uri,
+        expectedBytes: Long
+    ): Long {
+        val fdSize = runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        }.getOrDefault(-1L)
+        if (fdSize > 0L) {
+            if (expectedBytes > 0L && fdSize != expectedBytes) {
+                throw IllegalStateException("Export size mismatch: wrote $fdSize of $expectedBytes bytes")
+            }
+            return fdSize
+        }
+
+        val queriedSize = runCatching {
+            resolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                        if (idx >= 0) cursor.getLong(idx) else -1L
+                    } else {
+                        -1L
+                    }
+                } ?: -1L
+        }.getOrDefault(-1L)
+        if (queriedSize <= 0L) {
+            throw IllegalStateException("Exported file is empty or unreadable at $uri")
+        }
+        if (expectedBytes > 0L && queriedSize != expectedBytes) {
+            throw IllegalStateException("Export size mismatch: wrote $queriedSize of $expectedBytes bytes")
+        }
+        return queriedSize
+    }
+
     private fun publishToDownloads(
         sourceFile: File,
-        item: ForwardedMediaItem,
-        outputFileName: String
-    ): String {
-        val resolver = requireNotNull(appContext).contentResolver
+        outputFileName: String,
+        resolvedMime: String
+    ): PublishedExport {
+        val expectedBytes = sourceFile.length()
+        if (!sourceFile.exists() || expectedBytes <= 0L) {
+            throw IllegalStateException("Source file is empty or missing before export")
+        }
+        val context = requireNotNull(appContext)
+        val resolver = context.contentResolver
         val customTree = localLibraryManager?.customFolderUri()
         if (customTree != null) {
+            val hasWriteGrant = resolver.persistedUriPermissions.any {
+                it.uri == customTree && it.isWritePermission
+            }
+            if (!hasWriteGrant) {
+                throw IllegalStateException("Selected folder write permission was revoked. Re-select your folder in Settings.")
+            }
             val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
                 customTree,
                 DocumentsContract.getTreeDocumentId(customTree)
             )
-            val ext = outputFileName.substringAfterLast('.', "").lowercase(java.util.Locale.US)
-            val resolvedMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                ?: item.mimeType.ifBlank { "application/octet-stream" }
             val createdUri = DocumentsContract.createDocument(
                 resolver,
                 parentDocUri,
@@ -789,38 +875,55 @@ class ChunkDownloadManager private constructor(
                 outputFileName
             ) ?: throw IllegalStateException("Failed to create file in selected folder: $outputFileName")
 
-            resolver.openOutputStream(createdUri)?.use { out ->
-                FileInputStream(sourceFile).use { input ->
-                    input.copyTo(out, bufferSize = 256 * 1024)
+            try {
+                val copiedBytes = resolver.openOutputStream(createdUri)?.use { out ->
+                    copyStreamBuffered(sourceFile, out)
+                } ?: throw IllegalStateException("Failed to open output stream for $createdUri")
+                if (copiedBytes != expectedBytes) {
+                    throw IllegalStateException("Incomplete copy to selected folder: $copiedBytes / $expectedBytes bytes")
                 }
-            } ?: throw IllegalStateException("Failed to open output stream for $createdUri")
-            return createdUri.toString()
+                val verifiedBytes = verifyPublishedUriSize(resolver, createdUri, expectedBytes)
+                return PublishedExport(createdUri, verifiedBytes)
+            } catch (e: Exception) {
+                runCatching { DocumentsContract.deleteDocument(resolver, createdUri) }
+                throw e
+            }
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, outputFileName)
-                put(MediaStore.Downloads.MIME_TYPE, item.mimeType)
+                put(MediaStore.MediaColumns.DISPLAY_NAME, outputFileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
                 put(
-                    MediaStore.Downloads.RELATIVE_PATH,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
                     "${Environment.DIRECTORY_DOWNLOADS}/NyxPlayer"
                 )
-                put(MediaStore.Downloads.IS_PENDING, 1)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("Failed to create MediaStore entry for $outputFileName")
 
-            resolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(sourceFile).use { input ->
-                    input.copyTo(out, bufferSize = 256 * 1024)
+            try {
+                val copiedBytes = resolver.openOutputStream(uri)?.use { out ->
+                    copyStreamBuffered(sourceFile, out)
+                } ?: throw IllegalStateException("Failed to open output stream for $uri")
+                if (copiedBytes != expectedBytes) {
+                    throw IllegalStateException("Incomplete copy to Downloads/NyxPlayer: $copiedBytes / $expectedBytes bytes")
                 }
-            } ?: throw IllegalStateException("Failed to open output stream for $uri")
 
-            val publishValues = ContentValues().apply {
-                put(MediaStore.Downloads.IS_PENDING, 0)
+                val publishValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                val updated = resolver.update(uri, publishValues, null, null)
+                if (updated <= 0) {
+                    throw IllegalStateException("Failed to finalize MediaStore entry (IS_PENDING=0) for $outputFileName")
+                }
+                val verifiedBytes = verifyPublishedUriSize(resolver, uri, expectedBytes)
+                return PublishedExport(uri, verifiedBytes)
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
             }
-            resolver.update(uri, publishValues, null, null)
-            return uri.toString()
         } else {
             @Suppress("DEPRECATION")
             val dir = File(
@@ -828,12 +931,14 @@ class ChunkDownloadManager private constructor(
                 "NyxPlayer"
             ).apply { mkdirs() }
             val dest = File(dir, outputFileName)
-            FileInputStream(sourceFile).use { input ->
-                FileOutputStream(dest).use { out ->
-                    input.copyTo(out, bufferSize = 256 * 1024)
-                }
+            val copiedBytes = FileOutputStream(dest).use { out ->
+                copyStreamBuffered(sourceFile, out)
             }
-            return Uri.fromFile(dest).toString()
+            if (!dest.exists() || dest.length() <= 0L || copiedBytes != expectedBytes) {
+                runCatching { dest.delete() }
+                throw IllegalStateException("Failed to verify exported file in ${dest.absolutePath}")
+            }
+            return PublishedExport(Uri.fromFile(dest), dest.length())
         }
     }
 

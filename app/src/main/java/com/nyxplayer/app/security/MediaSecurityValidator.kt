@@ -46,6 +46,8 @@ object MediaSecurityValidator {
 
     private val ISO_BMFF_BOXES = listOf("ftyp", "moov", "mdat", "wide", "free")
 
+    private val ILLEGAL_FAT_CHARS = Regex("""[:*?"<>|/\\]+""")
+
     fun sanitizeFileName(rawName: String): String {
         val noControl = buildString(rawName.length) {
             for (ch in rawName) {
@@ -58,8 +60,7 @@ object MediaSecurityValidator {
             .substringAfterLast('/')
             .substringAfterLast('\\')
             .replace("..", "_")
-            .replace('/', '_')
-            .replace('\\', '_')
+            .replace(ILLEGAL_FAT_CHARS, "_")
             .trim(' ', '.', '_')
 
         return if (leaf.isBlank() || leaf.none { it.isLetterOrDigit() }) {

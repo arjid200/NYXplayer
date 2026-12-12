@@ -93,6 +93,26 @@ class LocalLibraryManager(context: Context) {
         withCachedThumbs
     }
 
+    suspend fun onFilePublished(
+        uri: Uri,
+        displayName: String,
+        sizeBytes: Long,
+        mimeType: String
+    ) {
+        val entry = LocalMediaFile(
+            mediaStoreUri = uri,
+            displayName = displayName,
+            sizeBytes = sizeBytes,
+            dateModifiedSec = System.currentTimeMillis() / 1000L,
+            mimeType = mimeType
+        )
+        _localFiles.update { current ->
+            val filtered = current.filterNot { it.mediaStoreUri == uri || (it.displayName == displayName && it.sizeBytes == sizeBytes) }
+            listOf(entry) + filtered
+        }
+        scanLibrary()
+    }
+
     fun findMatch(item: ForwardedMediaItem): LocalMediaFile? {
         return findMatchingLocalFile(
             itemName = item.fileName,
