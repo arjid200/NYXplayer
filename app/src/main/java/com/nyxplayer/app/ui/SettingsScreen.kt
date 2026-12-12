@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -572,6 +573,67 @@ fun SettingsScreen(
                                 Text(
                                     text = if (copiedGuide) "Guide Copied!" else "Copy Guide Text",
                                     color = if (copiedGuide) NyxColors.Mint else NyxColors.TextPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Compact Creator & About Card
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = NyxColors.SurfaceContainer),
+                border = BorderStroke(1.dp, NyxColors.OutlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Created by Nyx",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NyxColors.TextPrimary
+                        )
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            style = NyxTextStyles.TabularMono.copy(
+                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                color = NyxColors.AzureBright
+                            )
+                        )
+                    }
+                    Text(
+                        text = "Private, zero-server Telegram media downloader and progressive streamer powered by your own API keys.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NyxColors.TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("Jetpack Compose", "TDLib", "Media3 ExoPlayer", "Google Tink", "DataStore").forEach { tech ->
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = NyxColors.SurfaceDim,
+                                border = BorderStroke(1.dp, NyxColors.OutlineVariant)
+                            ) {
+                                Text(
+                                    text = tech,
+                                    style = NyxTextStyles.TabularMono.copy(
+                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        color = NyxColors.CobaltSoft
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                 )
                             }
                         }
