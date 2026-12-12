@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.drinkless.tdlib.TdApi
 import java.io.File
 import java.io.FileInputStream
@@ -41,6 +43,7 @@ import kotlin.math.min
 
 sealed interface DownloadStatus {
     data object Idle : DownloadStatus
+    data class Queued(val position: Int) : DownloadStatus
     data object Downloading : DownloadStatus
     data object Paused : DownloadStatus
     data class FloodWait(val resumeAtEpochMs: Long) : DownloadStatus
@@ -105,6 +108,9 @@ class ChunkDownloadManager private constructor(
     val downloads: StateFlow<Map<String, DownloadTaskState>> = _downloads.asStateFlow()
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val batchQueue = ArrayDeque<ForwardedMediaItem>()
+    private val batchQueueMutex = Mutex()
+    private var batchWorkerJob: Job? = null
     private val globalFloodWaitUntilMs = AtomicLong(0L)
 
     fun startOrResume(item: ForwardedMediaItem, targetFileNameOverride: String? = null) {
@@ -163,9 +169,129 @@ class ChunkDownloadManager private constructor(
         }
     }
 
+    fun enqueueOrderedBatch(items: List<ForwardedMediaItem>) {
+        if (items.isEmpty()) return
+        scope.launch {
+            val added = batchQueueMutex.withLock {
+                val completedKeys = _downloads.value
+                    .filterValues { it.status is DownloadStatus.Completed }
+                    .keys + items.filter { localLibraryManager?.findMatch(it) != null }
+                    .map { it.itemKey }
+                val activeOrQueuedKeys = _downloads.value
+                    .filterValues {
+                        it.status is DownloadStatus.Downloading ||
+                            it.status is DownloadStatus.FloodWait ||
+                            it.status is DownloadStatus.Queued
+                    }
+                    .keys + batchQueue.map { it.itemKey }
+
+                val toAdd = filterBatchCandidates(
+                    items = items,
+                    completedKeys = completedKeys,
+                    activeOrQueuedKeys = activeOrQueuedKeys
+                )
+                if (toAdd.isEmpty()) return@withLock false
+
+                batchQueue.addAll(toAdd)
+                updateQueuedPositionsLocked()
+                true
+            }
+            if (added) {
+                ensureBatchWorkerRunning()
+            }
+        }
+    }
+
+    private fun ensureBatchWorkerRunning() {
+        if (batchWorkerJob?.isActive == true) return
+        batchWorkerJob = scope.launch {
+            while (true) {
+                val nextItem = batchQueueMutex.withLock {
+                    if (batchQueue.isEmpty()) {
+                        null
+                    } else {
+                        val popped = batchQueue.removeFirst()
+                        updateQueuedPositionsLocked()
+                        popped
+                    }
+                } ?: break
+
+                val context = appContext ?: break
+                val availableBytes = StatFs(context.filesDir.absolutePath).availableBytes
+                if (!hasEnoughStorage(availableBytes, nextItem.fileSize)) {
+                    val required = requiredStorageBytes(nextItem.fileSize)
+                    updateTask(nextItem.itemKey, nextItem) {
+                        it.copy(
+                            status = DownloadStatus.Error(
+                                "Insufficient storage: need ${formatBytes(required)}, available ${formatBytes(availableBytes)}"
+                            ),
+                            speedBytesPerSec = 0L
+                        )
+                    }
+                    continue
+                }
+
+                val itemJob = launch {
+                    runDownload(nextItem, targetFileNameOverride = null)
+                }
+                activeJobs[nextItem.itemKey] = itemJob
+                try {
+                    itemJob.join()
+                } finally {
+                    activeJobs.remove(nextItem.itemKey)
+                }
+            }
+        }
+    }
+
+    private fun updateQueuedPositionsLocked() {
+        if (batchQueue.isEmpty()) return
+        _downloads.update { current ->
+            val updated = current.toMutableMap()
+            batchQueue.forEachIndexed { idx, item ->
+                val existing = updated[item.itemKey]
+                val preservedBytes = existing?.downloadedBytes ?: 0L
+                updated[item.itemKey] = DownloadTaskState(
+                    itemKey = item.itemKey,
+                    item = item,
+                    status = DownloadStatus.Queued(position = idx + 1),
+                    downloadedBytes = preservedBytes,
+                    totalBytes = item.fileSize,
+                    speedBytesPerSec = 0L
+                )
+            }
+            updated
+        }
+    }
+
+    fun cancelQueue() {
+        scope.launch {
+            batchQueueMutex.withLock {
+                batchQueue.clear()
+            }
+            _downloads.update { current ->
+                current.filterValues { it.status !is DownloadStatus.Queued }
+            }
+        }
+    }
+
     fun pauseAllDownloads() {
+        batchWorkerJob?.cancel()
+        batchWorkerJob = null
+        scope.launch {
+            batchQueueMutex.withLock {
+                batchQueue.clear()
+            }
+        }
         val keys = (activeJobs.keys().toList() + _downloads.value.keys).distinct()
-        keys.forEach { pause(it) }
+        keys.forEach { key ->
+            val st = _downloads.value[key]?.status
+            if (st is DownloadStatus.Queued) {
+                _downloads.update { current -> current - key }
+            } else {
+                pause(key)
+            }
+        }
     }
 
     fun pauseAll() {
@@ -609,6 +735,22 @@ class ChunkDownloadManager private constructor(
             } catch (_: Exception) {
                 null
             }
+        }
+
+        internal fun filterBatchCandidates(
+            items: List<ForwardedMediaItem>,
+            completedKeys: Set<String>,
+            activeOrQueuedKeys: Set<String>
+        ): List<ForwardedMediaItem> {
+            val seen = HashSet<String>(activeOrQueuedKeys)
+            val result = ArrayList<ForwardedMediaItem>(items.size)
+            for (item in items) {
+                val key = item.itemKey
+                if (completedKeys.contains(key)) continue
+                if (!seen.add(key)) continue
+                result.add(item)
+            }
+            return result
         }
 
         internal fun formatBytes(bytes: Long): String {

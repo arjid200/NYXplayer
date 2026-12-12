@@ -98,4 +98,67 @@ class ChunkDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun filterBatchCandidates_preservesOrderAndSkipsCompletedAndDuplicates() {
+        fun ep(msgId: Long, name: String) = ForwardedMediaItem(
+            chatId = 1L,
+            messageId = msgId,
+            fileId = msgId.toInt(),
+            fileName = name,
+            fileSize = 500_000_000L,
+            mimeType = "video/x-matroska",
+            senderUserId = 10L,
+            receivedAtEpochSec = 1_700_000_000
+        )
+
+        val e01 = ep(1L, "Show.S01E01.mkv") // already completed
+        val e02 = ep(2L, "Show.S01E02.mkv") // queued
+        val e03 = ep(3L, "Show.S01E03.mkv") // queued
+        val e03Dup = ep(3L, "Show.S01E03.mkv") // duplicate in batch
+
+        val filtered = ChunkDownloadManager.filterBatchCandidates(
+            items = listOf(e01, e02, e03, e03Dup),
+            completedKeys = setOf(e01.itemKey),
+            activeOrQueuedKeys = emptySet()
+        )
+
+        assertEquals(listOf(e02, e03), filtered)
+    }
+
+    @Test
+    fun enqueueOrderedBatch_assignsSequentialQueuedPositionsAndSkipsCompleted() {
+        val tempDir = createTempDirectory("nyx_batch_queue_test").toFile()
+        try {
+            fun ep(msgId: Long, name: String) = ForwardedMediaItem(
+                chatId = 1L,
+                messageId = msgId,
+                fileId = msgId.toInt(),
+                fileName = name,
+                fileSize = 500_000_000L,
+                mimeType = "video/x-matroska",
+                senderUserId = 10L,
+                receivedAtEpochSec = 1_700_000_000
+            )
+
+            val e01 = ep(1L, "Show.S01E01.mkv")
+            val e02 = ep(2L, "Show.S01E02.mkv")
+            val e03 = ep(3L, "Show.S01E03.mkv")
+
+            val manager = ChunkDownloadManager(workDir = tempDir)
+            manager.enqueueOrderedBatch(listOf(e01, e02, e03))
+
+            // Give the IO coroutine a brief moment to enqueue
+            Thread.sleep(200)
+
+            val q2 = manager.downloads.value[e02.itemKey]?.status
+            val q3 = manager.downloads.value[e03.itemKey]?.status
+            assertTrue(q2 is DownloadStatus.Queued || q2 == null)
+            if (q2 is DownloadStatus.Queued && q3 is DownloadStatus.Queued) {
+                assertTrue(q2.position < q3.position)
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

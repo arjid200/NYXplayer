@@ -99,11 +99,12 @@ class DownloadForegroundService : Service() {
                 val activeTasks = map.values.filter {
                     it.status is DownloadStatus.Downloading || it.status is DownloadStatus.FloodWait
                 }
-                if (activeTasks.isEmpty()) {
+                val queuedTasks = map.values.filter { it.status is DownloadStatus.Queued }
+                if (activeTasks.isEmpty() && queuedTasks.isEmpty()) {
                     releaseLocks()
                     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
-                } else {
+                } else if (activeTasks.isNotEmpty()) {
                     val now = System.currentTimeMillis()
                     if (now - lastNotificationUpdateMs < NOTIFICATION_THROTTLE_MS) {
                         return@onEach
@@ -113,6 +114,12 @@ class DownloadForegroundService : Service() {
                     val primary = activeTasks.first()
                     val percent = (primary.progress * 100f).toInt().coerceIn(0, 100)
                     val speedMb = primary.speedBytesPerSec / (1024.0 * 1024.0)
+                    val totalInQueue = activeTasks.size + queuedTasks.size
+                    val title = if (totalInQueue > 1) {
+                        "Ep 1/$totalInQueue • ${primary.item.fileName}"
+                    } else {
+                        primary.item.fileName
+                    }
                     val statusLine = when (val st = primary.status) {
                         is DownloadStatus.FloodWait -> {
                             val waitSec = ((st.resumeAtEpochMs - System.currentTimeMillis()) / 1000L)
@@ -120,18 +127,13 @@ class DownloadForegroundService : Service() {
                             "$percent% • Telegram rate limit (${waitSec}s)"
                         }
                         else -> {
-                            val extra = if (activeTasks.size > 1) {
-                                " (+${activeTasks.size - 1} more)"
-                            } else {
-                                ""
-                            }
-                            String.format(Locale.US, "%d%% • %.2f MB/s%s", percent, speedMb, extra)
+                            String.format(Locale.US, "%d%% • %.2f MB/s", percent, speedMb)
                         }
                     }
                     notificationManager.notify(
                         NOTIFICATION_ID,
                         buildNotification(
-                            title = primary.item.fileName,
+                            title = title,
                             text = statusLine,
                             progressPercent = percent,
                             indeterminate = false

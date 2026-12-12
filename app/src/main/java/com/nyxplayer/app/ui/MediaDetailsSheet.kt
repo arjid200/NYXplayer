@@ -90,6 +90,9 @@ fun MediaDetailsSheet(
     onDismiss: () -> Unit,
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
     onPauseDownload: (String) -> Unit,
+    onEnqueueBatch: (List<ForwardedMediaItem>) -> Unit,
+    onPauseQueue: () -> Unit,
+    onCancelQueue: () -> Unit,
     onDeleteCached: (ForwardedMediaItem) -> Unit,
     onRenameLocalFile: (Uri, String) -> Unit,
     onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
@@ -135,6 +138,9 @@ fun MediaDetailsSheet(
                         onClose = onDismiss,
                         onStartOrResume = onStartOrResumeDownload,
                         onPause = onPauseDownload,
+                        onEnqueueBatch = onEnqueueBatch,
+                        onPauseQueue = onPauseQueue,
+                        onCancelQueue = onCancelQueue,
                         onPlay = { epItem ->
                             onDismiss()
                             onPlayMedia(epItem)
@@ -426,7 +432,7 @@ private fun MovieDetailsContent(
                 }
             }
 
-            is DownloadStatus.Idle, is DownloadStatus.Error -> {
+            is DownloadStatus.Idle, is DownloadStatus.Error, is DownloadStatus.Queued -> {
                 OutlinedButton(
                     onClick = onStartOrResume,
                     shape = RoundedCornerShape(12.dp),
@@ -485,6 +491,7 @@ private fun MovieDetailsContent(
                 HorizontalDivider(color = CinemaHairline)
                 val statusLabel = when (status) {
                     is DownloadStatus.Idle -> "Ready"
+                    is DownloadStatus.Queued -> "Queued #${status.position}"
                     is DownloadStatus.Downloading -> "Downloading"
                     is DownloadStatus.Paused -> "Paused"
                     is DownloadStatus.FloodWait -> "Rate Limited"
@@ -608,6 +615,9 @@ private fun SeriesDetailsContent(
     onClose: () -> Unit,
     onStartOrResume: (ForwardedMediaItem) -> Unit,
     onPause: (String) -> Unit,
+    onEnqueueBatch: (List<ForwardedMediaItem>) -> Unit,
+    onPauseQueue: () -> Unit,
+    onCancelQueue: () -> Unit,
     onPlay: (ForwardedMediaItem) -> Unit
 ) {
     var selectedSeasonIndex by remember(folder.seriesTitle) { mutableIntStateOf(0) }
@@ -631,53 +641,229 @@ private fun SeriesDetailsContent(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        val selectedSeason = folder.seasons.getOrNull(selectedSeasonIndex)
+        val allSeriesEpisodes = remember(folder) {
+            folder.seasons.flatMap { it.episodes }.map { it.item }
+        }
+        val activeOrQueuedInSeries = allSeriesEpisodes.filter { ep ->
+            val st = downloads[ep.itemKey]?.status
+            st is DownloadStatus.Downloading || st is DownloadStatus.FloodWait || st is DownloadStatus.Queued
+        }
 
-        // Netflix-style Season Selector Dropdown
-        if (selectedSeason != null) {
-            Box {
-                Surface(
-                    onClick = { dropdownExpanded = true },
-                    shape = RoundedCornerShape(10.dp),
-                    color = CinemaCardBg,
-                    border = BorderStroke(1.dp, CinemaHairline)
+        // Live Batch Status Banner when series/season batch is running
+        if (activeOrQueuedInSeries.isNotEmpty()) {
+            val activeTask = activeOrQueuedInSeries
+                .mapNotNull { downloads[it.itemKey] }
+                .firstOrNull { it.status is DownloadStatus.Downloading || it.status is DownloadStatus.FloodWait }
+            val totalBatchBytes = activeOrQueuedInSeries.sumOf { it.fileSize }
+            val downloadedBatchBytes = activeOrQueuedInSeries.sumOf {
+                downloads[it.itemKey]?.downloadedBytes ?: 0L
+            }
+            val overallEta = EtaFormatter.formatEta(
+                totalBytes = totalBatchBytes,
+                downloadedBytes = downloadedBatchBytes,
+                speedBytesPerSec = activeTask?.speedBytesPerSec ?: 0L
+            )
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = CinemaCardBg,
+                border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Season ${selectedSeason.seasonNumber}",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = "Sequential Queue • ${activeOrQueuedInSeries.size} Remaining",
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = CinemaTextPrimary
+                            color = CinemaCyan
                         )
-                        Icon(
-                            imageVector = Icons.Default.ArrowDropDown,
-                            contentDescription = "Select Season",
-                            tint = CinemaCyan
+                        Text(
+                            text = overallEta,
+                            style = NyxTextStyles.TabularMono.copy(
+                                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                color = CinemaTextPrimary
+                            )
                         )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onPauseQueue,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, CinemaHairline),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Pause Queue", color = CinemaTextPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = onCancelQueue,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, CinemaErrorRed.copy(alpha = 0.45f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Cancel Remaining", color = CinemaErrorRed)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Download All Seasons button for multi-season shows
+        if (folder.seasons.size > 1) {
+            val remainingAll = allSeriesEpisodes.filter { ep ->
+                downloads[ep.itemKey]?.status !is DownloadStatus.Completed
+            }
+            if (remainingAll.isNotEmpty()) {
+                val remainingBytes = remainingAll.sumOf { it.fileSize }
+                OutlinedButton(
+                    onClick = { onEnqueueBatch(remainingAll) },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, CinemaViolet.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = null,
+                        tint = CinemaViolet,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Download All Seasons (${remainingAll.size} Eps • ${formatFileSize(remainingBytes)})",
+                        color = CinemaTextPrimary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        val selectedSeason = folder.seasons.getOrNull(selectedSeasonIndex)
+
+        // Netflix-style Season Selector Dropdown + One-Tap Download Season button
+        if (selectedSeason != null) {
+            val remainingInSeason = selectedSeason.episodes
+                .map { it.item }
+                .filter { downloads[it.itemKey]?.status !is DownloadStatus.Completed }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box {
+                    Surface(
+                        onClick = { dropdownExpanded = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = CinemaCardBg,
+                        border = BorderStroke(1.dp, CinemaHairline)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Season ${selectedSeason.seasonNumber}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CinemaTextPrimary
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "Select Season",
+                                tint = CinemaCyan
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = dropdownExpanded,
+                        onDismissRequest = { dropdownExpanded = false },
+                        containerColor = CinemaCardBg
+                    ) {
+                        folder.seasons.forEachIndexed { idx, season ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Season ${season.seasonNumber} (${season.episodes.size} eps)",
+                                        color = if (idx == selectedSeasonIndex) CinemaCyan else CinemaTextPrimary
+                                    )
+                                },
+                                onClick = {
+                                    selectedSeasonIndex = idx
+                                    dropdownExpanded = false
+                                }
+                            )
+                        }
                     }
                 }
 
-                DropdownMenu(
-                    expanded = dropdownExpanded,
-                    onDismissRequest = { dropdownExpanded = false },
-                    containerColor = CinemaCardBg
-                ) {
-                    folder.seasons.forEachIndexed { idx, season ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Season ${season.seasonNumber} (${season.episodes.size} eps)",
-                                    color = if (idx == selectedSeasonIndex) CinemaCyan else CinemaTextPrimary
-                                )
-                            },
-                            onClick = {
-                                selectedSeasonIndex = idx
-                                dropdownExpanded = false
-                            }
+                if (remainingInSeason.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = CinemaEmerald.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, CinemaEmerald.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = CinemaEmerald,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Season Downloaded ✓",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CinemaEmerald,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else {
+                    val seasonBytes = remainingInSeason.sumOf { it.fileSize }
+                    Button(
+                        onClick = { onEnqueueBatch(remainingInSeason) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CinemaViolet,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Download S${selectedSeason.seasonNumber} (${remainingInSeason.size} • ${formatFileSize(seasonBytes)})",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -760,13 +946,65 @@ private fun DetailsEpisodeCard(
                     )
                 }
 
-                if (status is DownloadStatus.Completed) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = "Saved",
-                        tint = CinemaEmerald,
-                        modifier = Modifier.size(18.dp)
-                    )
+                when (status) {
+                    is DownloadStatus.Completed -> {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = CinemaEmerald.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, CinemaEmerald.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "Saved ✓",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CinemaEmerald,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    is DownloadStatus.Queued -> {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = CinemaViolet.copy(alpha = 0.2f),
+                            border = BorderStroke(1.dp, CinemaViolet.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "Queued #${status.position}",
+                                style = NyxTextStyles.TabularMono.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                    color = CinemaCyan
+                                ),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    is DownloadStatus.Downloading -> {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = CinemaCyan.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "Downloading",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CinemaCyan,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    is DownloadStatus.Paused -> {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = CinemaHairline
+                        ) {
+                            Text(
+                                text = "Paused",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CinemaTextMuted,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    else -> Unit
                 }
             }
 
@@ -842,7 +1080,7 @@ private fun DetailsEpisodeCard(
                         }
                     }
 
-                    is DownloadStatus.Completed -> Unit
+                    is DownloadStatus.Completed, is DownloadStatus.Queued -> Unit
 
                     is DownloadStatus.Idle, is DownloadStatus.Paused, is DownloadStatus.Error -> {
                         OutlinedButton(

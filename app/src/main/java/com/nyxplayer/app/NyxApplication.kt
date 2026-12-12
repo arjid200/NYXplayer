@@ -107,6 +107,20 @@ class NyxApplication : Application() {
         chunkDownloadManager.pause(itemKey)
     }
 
+    fun enqueueOrderedBatch(items: List<ForwardedMediaItem>) {
+        if (items.isEmpty()) return
+        chunkDownloadManager.enqueueOrderedBatch(items)
+        DownloadForegroundService.start(this)
+    }
+
+    fun pauseAllDownloads() {
+        chunkDownloadManager.pauseAllDownloads()
+    }
+
+    fun cancelBatchQueue() {
+        chunkDownloadManager.cancelQueue()
+    }
+
     suspend fun saveAndConnect(credentials: UserCredentials) {
         credentialsRepository.saveCredentials(credentials)
         tdlibManager.startOrRestart(credentials, wipeDatabase = true)

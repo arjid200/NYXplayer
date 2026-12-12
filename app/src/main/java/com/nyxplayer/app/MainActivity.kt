@@ -298,6 +298,9 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     onPauseDownload = { itemKey -> app.pauseDownload(itemKey) },
+                                    onEnqueueBatch = { items -> app.enqueueOrderedBatch(items) },
+                                    onPauseQueue = { app.pauseAllDownloads() },
+                                    onCancelQueue = { app.cancelBatchQueue() },
                                     onDeleteCached = { item -> app.chunkDownloadManager.deleteCachedTask(item) },
                                     onRenameLocalFile = { uri, name -> pendingRenameTarget = uri to name },
                                     onDeleteLocalFile = { uri, name, linked ->
