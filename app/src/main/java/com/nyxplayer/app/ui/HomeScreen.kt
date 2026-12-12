@@ -213,24 +213,40 @@ fun HomeScreen(
         enrichedMedia + localByKey.values.map { it.first }
     }
 
-    val catalogDownloads = remember(downloads, localByKey) {
-        if (localByKey.isEmpty()) {
-            downloads
-        } else {
-            val merged = downloads.toMutableMap()
-            localByKey.forEach { (key, pair) ->
-                val (item, local) = pair
-                merged[key] = DownloadTaskState(
-                    itemKey = key,
-                    item = item,
-                    status = DownloadStatus.Completed(local.mediaStoreUri.toString()),
-                    downloadedBytes = local.sizeBytes,
-                    totalBytes = local.sizeBytes,
-                    speedBytesPerSec = 0L
+    val catalogDownloads = remember(downloads, localByKey, mediaItems, localFiles) {
+        val merged = downloads.toMutableMap()
+        for (item in mediaItems) {
+            val existingStatus = merged[item.itemKey]?.status
+            if (existingStatus !is DownloadStatus.Completed) {
+                val matchedLocal = LocalLibraryManager.findMatchingLocalFile(
+                    itemName = item.fileName,
+                    itemSize = item.fileSize,
+                    localFiles = localFiles
                 )
+                if (matchedLocal != null) {
+                    merged[item.itemKey] = DownloadTaskState(
+                        itemKey = item.itemKey,
+                        item = item,
+                        status = DownloadStatus.Completed(matchedLocal.mediaStoreUri.toString()),
+                        downloadedBytes = matchedLocal.sizeBytes,
+                        totalBytes = matchedLocal.sizeBytes,
+                        speedBytesPerSec = 0L
+                    )
+                }
             }
-            merged
         }
+        localByKey.forEach { (key, pair) ->
+            val (item, local) = pair
+            merged[key] = DownloadTaskState(
+                itemKey = key,
+                item = item,
+                status = DownloadStatus.Completed(local.mediaStoreUri.toString()),
+                downloadedBytes = local.sizeBytes,
+                totalBytes = local.sizeBytes,
+                speedBytesPerSec = 0L
+            )
+        }
+        merged
     }
 
     val groupedLibrary = remember(allCatalogItems) {
@@ -833,7 +849,7 @@ private fun FeaturedHeroCard(
                                 downloads[it.itemKey]?.status !is DownloadStatus.Completed
                             }
                             if (remainingCount == 0 && allEps.isNotEmpty()) {
-                                HeroDownloadAction("Saved ✓", Icons.Default.CheckCircle, CinemaEmerald, true)
+                                HeroDownloadAction("Downloaded ✓", Icons.Default.CheckCircle, CinemaEmerald, true)
                             } else {
                                 HeroDownloadAction("Download All", Icons.Default.Download, CinemaCyan, false)
                             }
@@ -841,7 +857,7 @@ private fun FeaturedHeroCard(
                         is MovieEntry -> {
                             val st = downloads[entry.item.itemKey]?.status
                             when (st) {
-                                is DownloadStatus.Completed -> HeroDownloadAction("Saved ✓", Icons.Default.CheckCircle, CinemaEmerald, true)
+                                is DownloadStatus.Completed -> HeroDownloadAction("Downloaded ✓", Icons.Default.CheckCircle, CinemaEmerald, true)
                                 is DownloadStatus.Downloading, is DownloadStatus.FloodWait -> HeroDownloadAction("Pause", Icons.Default.Pause, CinemaCyan, false)
                                 is DownloadStatus.Paused -> HeroDownloadAction("Resume", Icons.Default.Download, CinemaCyan, false)
                                 else -> HeroDownloadAction("Download", Icons.Default.Download, CinemaCyan, false)
@@ -849,35 +865,67 @@ private fun FeaturedHeroCard(
                         }
                     }
 
-                    Surface(
-                        onClick = { if (!heroAction.isSaved) onDownloadAll() else onOpenDetails() },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (heroAction.isSaved) CinemaEmerald.copy(alpha = 0.16f) else CinemaCardBg.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, if (heroAction.isSaved) CinemaEmerald.copy(alpha = 0.45f) else CinemaHairline),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(40.dp)
-                            .bounceClick(targetScale = 0.96f)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                    if (heroAction.isSaved) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = CinemaEmerald.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, CinemaEmerald.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
                         ) {
-                            Icon(
-                                imageVector = heroAction.icon,
-                                contentDescription = null,
-                                tint = heroAction.tint,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = heroAction.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (heroAction.isSaved) CinemaEmerald else CinemaTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = heroAction.icon,
+                                    contentDescription = null,
+                                    tint = heroAction.tint,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = heroAction.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = CinemaEmerald,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            onClick = onDownloadAll,
+                            shape = RoundedCornerShape(10.dp),
+                            color = CinemaCardBg.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, CinemaHairline),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .bounceClick(targetScale = 0.96f)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = heroAction.icon,
+                                    contentDescription = null,
+                                    tint = heroAction.tint,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = heroAction.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = CinemaTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

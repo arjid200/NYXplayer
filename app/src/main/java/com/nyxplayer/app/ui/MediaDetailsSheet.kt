@@ -416,7 +416,7 @@ private fun MovieDetailsContent(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Saved to Downloads",
+                                text = "Downloaded",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = CinemaEmerald
                             )
@@ -1194,7 +1194,35 @@ private fun DetailsEpisodeCard(
                         }
                     }
 
-                    is DownloadStatus.Completed, is DownloadStatus.Queued -> Unit
+                    is DownloadStatus.Completed -> {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = CinemaEmerald.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, CinemaEmerald.copy(alpha = 0.45f)),
+                            modifier = Modifier.height(38.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "Downloaded",
+                                    tint = CinemaEmerald,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Downloaded",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = CinemaEmerald
+                                )
+                            }
+                        }
+                    }
+
+                    is DownloadStatus.Queued -> Unit
 
                     is DownloadStatus.Idle, is DownloadStatus.Paused, is DownloadStatus.Error -> {
                         OutlinedButton(
