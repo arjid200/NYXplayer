@@ -503,7 +503,7 @@ private fun AppleTvFloatingBottomBar(
         label = "searchBtnSize"
     )
     val slotWidthDp by animateDpAsState(
-        targetValue = if (isCondensed) 52.dp else 64.dp,
+        targetValue = if (isCondensed) 48.dp else 60.dp,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
         label = "navSlotWidth"
     )
@@ -544,11 +544,10 @@ private fun AppleTvFloatingBottomBar(
                 .wrapContentWidth()
                 .height(barHeight)
         ) {
-            // Dedicated backdrop blur + multi-layer Liquid Glass background
+            // Multi-layer see-through Liquid Glass background with crisp rounded specular rim
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .liquidBackdropBlur(radiusPx = 36f)
                     .liquidGlass(CircleShape)
             )
 
@@ -695,11 +694,10 @@ private fun AppleTvFloatingBottomBar(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .liquidBackdropBlur(radiusPx = 36f)
                     .liquidGlass(
                         shape = CircleShape,
                         backgroundColor = if (searchSelected) {
-                            Color.White.copy(alpha = 0.22f)
+                            Color.White.copy(alpha = 0.24f)
                         } else {
                             null
                         }
