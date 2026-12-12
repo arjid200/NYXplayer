@@ -132,6 +132,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.nyxplayer.app.NyxApplication
 import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
 import com.nyxplayer.app.media.MediaGroupingEngine
@@ -319,7 +320,12 @@ fun PlayerScreen(
             }
     }
 
+    val playbackPositionStore = remember(context) {
+        (context.applicationContext as? NyxApplication)?.playbackPositionStore
+    }
+
     DisposableEffect(exoPlayer) {
+        var hasRestoredPosition = false
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -330,6 +336,18 @@ fun PlayerScreen(
                 if (exoPlayer.duration > 0L) {
                     durationMs = exoPlayer.duration
                 }
+                if (state == Player.STATE_READY && !hasRestoredPosition) {
+                    hasRestoredPosition = true
+                    val saved = playbackPositionStore?.getProgress(item)
+                    if (saved != null && !saved.completed && saved.positionMs >= 5_000L &&
+                        (exoPlayer.duration <= 0L || saved.positionMs < exoPlayer.duration - 10_000L)
+                    ) {
+                        exoPlayer.seekTo(saved.positionMs)
+                        currentPositionMs = saved.positionMs
+                    }
+                } else if (state == Player.STATE_ENDED) {
+                    playbackPositionStore?.markCompleted(item, exoPlayer.duration)
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -338,6 +356,7 @@ fun PlayerScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
+            playbackPositionStore?.saveProgress(item, exoPlayer.currentPosition, exoPlayer.duration)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -347,6 +366,7 @@ fun PlayerScreen(
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
+                playbackPositionStore?.saveProgress(item, exoPlayer.currentPosition, exoPlayer.duration)
                 val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
                     activity?.isInPictureInPictureMode == true
                 if (!inPip) {
@@ -387,6 +407,7 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(exoPlayer, isScrubbing) {
+        var lastSaveMs = 0L
         while (true) {
             if (!isScrubbing) {
                 currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -395,6 +416,11 @@ fun PlayerScreen(
                 durationMs = exoPlayer.duration
                 playerBufferedFraction = (exoPlayer.bufferedPosition.toFloat() / durationMs.toFloat())
                     .coerceIn(0f, 1f)
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastSaveMs >= 2_000L && exoPlayer.currentPosition >= 5_000L) {
+                lastSaveMs = now
+                playbackPositionStore?.saveProgress(item, exoPlayer.currentPosition, exoPlayer.duration)
             }
             delay(200L)
         }

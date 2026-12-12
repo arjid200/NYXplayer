@@ -81,6 +81,7 @@ import com.nyxplayer.app.media.MediaLibraryEntry
 import com.nyxplayer.app.media.MovieEntry
 import com.nyxplayer.app.media.ParsedMediaKind
 import com.nyxplayer.app.media.SeriesFolder
+import com.nyxplayer.app.player.PlaybackProgress
 import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.ui.theme.AppleTvColors
@@ -92,7 +93,7 @@ fun WatchNowScreen(
     groupedLibrary: GroupedMediaLibrary,
     catalogDownloads: Map<String, DownloadTaskState>,
     activeDownloadTasks: List<Pair<ForwardedMediaItem, DownloadTaskState>>,
-    continueWatchingItems: List<Pair<ForwardedMediaItem, DownloadTaskState>>,
+    continueWatchingItems: List<Pair<ForwardedMediaItem, PlaybackProgress>>,
     connectionState: ConnectionState,
     allowedUserId: Long,
     showBatteryBanner: Boolean,
@@ -265,14 +266,14 @@ fun WatchNowScreen(
                                     items = continueWatchingItems,
                                     key = { "cw_${it.first.itemKey}" },
                                     contentType = { "cw_card" }
-                                ) { (item, task) ->
+                                ) { (item, progress) ->
                                     val openDetails = {
                                         val (entry, season) = MediaGroupingEngine.resolveEntryAndSeason(item, groupedLibrary)
                                         onOpenDetail(entry, season)
                                     }
                                     ContinueWatchingCard(
                                         item = item,
-                                        taskState = task,
+                                        progress = progress,
                                         onClick = { onPlayItem(item) },
                                         onLongClick = openDetails,
                                         modifier = Modifier.animateItem(
@@ -306,56 +307,6 @@ fun WatchNowScreen(
                                             val (entry, season) = MediaGroupingEngine.resolveEntryAndSeason(item, groupedLibrary)
                                             onOpenDetail(entry, season)
                                         },
-                                        modifier = Modifier.animateItem(
-                                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Shelf: Top 10 in NyxPlayer > (Vertical 2:3 Poster Cards with Rank Numbers)
-                if (groupedLibrary.allEntries.isNotEmpty()) {
-                    item(key = "shelf_top_10", contentType = "top10_shelf") {
-                        val top10Entries = remember(groupedLibrary.allEntries) {
-                            groupedLibrary.allEntries.take(10)
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Top 10 in NyxPlayer",
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AppleTvColors.TextPrimary
-                                )
-                                Spacer(Modifier.width(2.dp))
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = AppleTvColors.TextSecondary,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                items(
-                                    items = top10Entries.withIndex().toList(),
-                                    key = { "top10_${entryKey(it.value)}" },
-                                    contentType = { "top10_card" }
-                                ) { (index, entry) ->
-                                    Top10PosterCard(
-                                        rank = index + 1,
-                                        entry = entry,
-                                        onClick = { onOpenDetail(entry, null) },
                                         modifier = Modifier.animateItem(
                                             placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
                                         )
@@ -919,88 +870,6 @@ private fun AppleTvHeroPager(
 }
 
 @Composable
-private fun Top10PosterCard(
-    rank: Int,
-    entry: MediaLibraryEntry,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val title = when (entry) {
-        is MovieEntry -> entry.cleanTitle
-        is SeriesFolder -> entry.seriesTitle
-    }
-    val artworkPath = remember(entry) {
-        when (entry) {
-            is MovieEntry -> MediaGroupingEngine.resolveArtworkPath(entry.item)
-            is SeriesFolder -> entry.posterPath
-        }
-    }
-    val palette = remember(title) { posterPaletteForTitle(title) }
-
-    Column(
-        modifier = modifier
-            .width(136.dp)
-            .clickable(onClick = onClick)
-            .bounceClick(targetScale = 0.96f),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .width(136.dp)
-                .height(204.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(AppleTvColors.CardSurface)
-        ) {
-            ArtworkBackdrop(
-                artworkPath = artworkPath,
-                fallbackColors = palette,
-                contentDescription = title,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.45f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.72f)
-                            )
-                        )
-                    )
-            )
-            Text(
-                text = rank.toString(),
-                fontSize = 36.sp,
-                fontWeight = FontWeight.Black,
-                color = AppleTvColors.TextPrimary,
-                style = androidx.compose.ui.text.TextStyle(
-                    shadow = Shadow(
-                        color = Color.Black.copy(alpha = 0.85f),
-                        blurRadius = 12f
-                    )
-                ),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            )
-            Text(
-                text = title,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = AppleTvColors.TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(10.dp)
-            )
-        }
-    }
-}
-
-@Composable
 private fun AppleTvPortraitPosterCard(
     title: String,
     subtitle: String,
@@ -1136,7 +1005,7 @@ internal fun AppleTvSectionHeader(
 @Composable
 private fun ContinueWatchingCard(
     item: ForwardedMediaItem,
-    taskState: DownloadTaskState,
+    progress: PlaybackProgress,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1146,13 +1015,19 @@ private fun ContinueWatchingCard(
         is ParsedMediaKind.SeriesEpisode -> parsed.seriesTitle
         is ParsedMediaKind.Movie -> parsed.cleanTitle
     }
+    val remainingMin = (progress.remainingMs / 60_000L).coerceAtLeast(1L)
+    val remainingLabel = if (progress.durationMs > 0L) {
+        "${remainingMin}m left"
+    } else {
+        "Resume ${formatDurationMs(progress.positionMs)}"
+    }
     val caption = when (parsed) {
-        is ParsedMediaKind.SeriesEpisode -> "S${parsed.seasonNumber}, E${parsed.episodeNumber} • ${formatFileSize(item.fileSize)}"
-        is ParsedMediaKind.Movie -> "Ready • ${formatFileSize(item.fileSize)}"
+        is ParsedMediaKind.SeriesEpisode -> "S${parsed.seasonNumber}, E${parsed.episodeNumber} • $remainingLabel"
+        is ParsedMediaKind.Movie -> remainingLabel
     }
     val palette = remember(title) { posterPaletteForTitle(title) }
     val artworkPath = remember(item) { MediaGroupingEngine.resolveArtworkPath(item) }
-    val progress = if (taskState.status is DownloadStatus.Completed) 1f else taskState.progress
+    val watchedFraction = progress.watchedFraction.coerceIn(0.02f, 1f)
 
     Column(
         modifier = modifier
@@ -1201,7 +1076,7 @@ private fun ContinueWatchingCard(
                 }
             }
             LinearProgressIndicator(
-                progress = { progress },
+                progress = { watchedFraction },
                 color = AppleTvColors.TextPrimary,
                 trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.30f),
                 modifier = Modifier

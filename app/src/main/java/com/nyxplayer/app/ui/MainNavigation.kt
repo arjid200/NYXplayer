@@ -88,10 +88,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nyxplayer.app.NyxApplication
 import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
 import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.media.MediaLibraryEntry
+import com.nyxplayer.app.player.PlaybackPositionStore
+import com.nyxplayer.app.player.PlaybackProgress
 import com.nyxplayer.app.storage.LocalLibraryManager
 import com.nyxplayer.app.storage.LocalMediaFile
 import com.nyxplayer.app.tdlib.ConnectionState
@@ -268,19 +272,25 @@ fun MainNavigation(
         }
     }
 
-    val continueWatchingItems = remember(allCatalogItems, catalogDownloads) {
+    val playbackPositionStore = remember(context) {
+        (context.applicationContext as? NyxApplication)?.playbackPositionStore
+    }
+    val playbackProgressMap by (playbackPositionStore?.progressMap
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) })
+        .collectAsStateWithLifecycle()
+
+    val continueWatchingItems = remember(allCatalogItems, playbackProgressMap) {
         allCatalogItems.mapNotNull { item ->
-            val task = catalogDownloads[item.itemKey]
-            when (task?.status) {
-                is DownloadStatus.Completed -> item to task
-                is DownloadStatus.Paused -> item to task
-                else -> if (task != null && task.downloadedBytes > 0L && task.status is DownloadStatus.Downloading) {
-                    item to task
-                } else {
-                    null
-                }
+            val key = PlaybackPositionStore.keyFor(item)
+            val progress = playbackProgressMap[key]
+            if (PlaybackPositionStore.isEligibleForContinueWatching(progress) && progress != null) {
+                item to progress
+            } else {
+                null
             }
-        }.take(10)
+        }
+            .sortedByDescending { it.second.updatedAtMs }
+            .take(12)
     }
 
     val selectedDetailsEntry: MediaLibraryEntry? = remember(selectedDetailsEntryKey, groupedLibrary) {
