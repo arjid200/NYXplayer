@@ -50,14 +50,22 @@ class ChunkDownloadManagerTest {
 
         val windows = ChunkDownloadManager.buildSlidingWindows(
             completedEndOffset = 150_000L, // aligns down to 131_072L (128 KB)
-            totalSize = 3_500_000L,
+            totalSize = 2_000_000L,
             maxInFlight = 4
         )
         assertEquals(4, windows.size)
         assertEquals(131_072L, windows[0].offset)
-        assertEquals(1_048_576L, windows[0].limit)
-        assertEquals(131_072L + 3 * 1_048_576L, windows[3].offset)
-        assertEquals(3_500_000L - windows[3].offset, windows[3].limit)
+        assertEquals(524_288L, windows[0].limit)
+        assertEquals(131_072L + 3 * 524_288L, windows[3].offset)
+        assertEquals(2_000_000L - windows[3].offset, windows[3].limit)
+
+        val ranges = java.util.TreeMap<Long, Long>()
+        assertEquals(524_288L, ChunkDownloadManager.mergeByteRange(ranges, 0L, 524_288L))
+        assertEquals(1_048_576L, ChunkDownloadManager.mergeByteRange(ranges, 1_048_576L, 1_572_864L))
+        // Bridge the gap [524_288, 1_048_576)
+        assertEquals(1_572_864L, ChunkDownloadManager.mergeByteRange(ranges, 524_288L, 1_048_576L))
+        assertTrue(ChunkDownloadManager.isRangeCovered(ranges, 0L, 1_572_864L))
+        assertFalse(ChunkDownloadManager.isRangeCovered(ranges, 0L, 2_000_000L))
 
         val tempDir = createTempDirectory("nyx_meta_test").toFile()
         try {

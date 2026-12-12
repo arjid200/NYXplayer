@@ -40,6 +40,7 @@ import java.io.FileOutputStream
 import java.io.StringReader
 import java.io.StringWriter
 import java.util.Properties
+import java.util.TreeMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -514,7 +515,143 @@ class ChunkDownloadManager private constructor(
                 var lastSampleTimeMs = System.currentTimeMillis()
                 var lastMetaSavedBytes = baselineBytes
 
+                val rangeLock = Any()
+                val downloadedRanges = TreeMap<Long, Long>()
+                var totalBytesReceived = if (baselineBytes > 0L) {
+                    synchronized(rangeLock) {
+                        mergeByteRange(downloadedRanges, 0L, baselineBytes.coerceAtMost(initialItem.fileSize))
+                    }
+                } else {
+                    0L
+                }
+                val inFlightWindows = ConcurrentHashMap<Long, ChunkWindow>()
+                val nextWindowOffset = AtomicLong(alignToWindow(baselineBytes))
+                val finalFinalizeTriggered = AtomicBoolean(false)
+
                 coroutineScope {
+                    fun dispatchParallelWindows() {
+                        val expectedTotal = initialItem.fileSize
+                        if (expectedTotal <= 0L) return
+
+                        // Prune windows whose [offset, offset + limit) is now covered in downloadedRanges
+                        val coveredPrefixEnd = synchronized(rangeLock) {
+                            downloadedRanges[0L] ?: 0L
+                        }
+                        val iter = inFlightWindows.entries.iterator()
+                        while (iter.hasNext()) {
+                            val win = iter.next().value
+                            val isCovered = synchronized(rangeLock) {
+                                isRangeCovered(downloadedRanges, win.offset, win.offset + win.limit)
+                            }
+                            if (isCovered || win.offset + win.limit <= coveredPrefixEnd) {
+                                iter.remove()
+                            }
+                        }
+
+                        // Always schedule Window 0 (offset = 0L, limit = 512 KB) first if not covered yet
+                        val window0Covered = synchronized(rangeLock) {
+                            val firstEnd = min(WINDOW_SIZE, expectedTotal)
+                            isRangeCovered(downloadedRanges, 0L, firstEnd)
+                        }
+                        if (!window0Covered && !inFlightWindows.containsKey(0L)) {
+                            val limit0 = min(WINDOW_SIZE, expectedTotal)
+                            val win0 = ChunkWindow(0L, limit0)
+                            inFlightWindows[0L] = win0
+                            if (nextWindowOffset.get() < limit0) {
+                                nextWindowOffset.set(limit0)
+                            }
+                            launch {
+                                awaitGlobalFloodWaitIfNeeded(key, initialItem)
+                                val res = manager.sendRequest(
+                                    TdApi.DownloadFile(
+                                        currentFileId.get(),
+                                        DOWNLOAD_PRIORITY,
+                                        0L,
+                                        limit0,
+                                        false
+                                    )
+                                )
+                                if (res.isFailure) {
+                                    val err = res.exceptionOrNull()
+                                    if (err is TdException && err.code == 429) {
+                                        val waitSec = parseFloodWaitSeconds(err.message) ?: 5L
+                                        triggerGlobalFloodWait(waitSec)
+                                        inFlightWindows.remove(0L)
+                                    }
+                                }
+                            }
+                        }
+
+                        while (inFlightWindows.size < MAX_PARALLEL_WINDOWS) {
+                            val offset = nextWindowOffset.get()
+                            if (offset >= expectedTotal) {
+                                if (inFlightWindows.isEmpty() && finalFinalizeTriggered.compareAndSet(false, true)) {
+                                    launch {
+                                        awaitGlobalFloodWaitIfNeeded(key, initialItem)
+                                        manager.sendRequest(
+                                            TdApi.DownloadFile(
+                                                currentFileId.get(),
+                                                DOWNLOAD_PRIORITY,
+                                                0L,
+                                                0L,
+                                                false
+                                            )
+                                        )
+                                    }
+                                }
+                                break
+                            }
+                            val nextStep = offset + WINDOW_SIZE
+                            if (!nextWindowOffset.compareAndSet(offset, nextStep)) {
+                                continue
+                            }
+                            val alreadyCovered = synchronized(rangeLock) {
+                                isRangeCovered(downloadedRanges, offset, min(nextStep, expectedTotal))
+                            }
+                            if (alreadyCovered) continue
+
+                            val limit = min(WINDOW_SIZE, expectedTotal - offset)
+                            val window = ChunkWindow(offset, limit)
+                            inFlightWindows[offset] = window
+                            launch {
+                                awaitGlobalFloodWaitIfNeeded(key, initialItem)
+                                val res = manager.sendRequest(
+                                    TdApi.DownloadFile(
+                                        currentFileId.get(),
+                                        DOWNLOAD_PRIORITY,
+                                        window.offset,
+                                        window.limit,
+                                        false
+                                    )
+                                )
+                                if (res.isFailure) {
+                                    val err = res.exceptionOrNull()
+                                    if (err is TdException && err.code == 429) {
+                                        val waitSec = parseFloodWaitSeconds(err.message) ?: 5L
+                                        triggerGlobalFloodWait(waitSec)
+                                        inFlightWindows.remove(window.offset)
+                                        nextWindowOffset.updateAndGet { cur -> min(cur, window.offset) }
+                                    } else if (err is TdException &&
+                                        err.code == 400 &&
+                                        err.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true)
+                                    ) {
+                                        val refreshed = manager.refreshFileReference(
+                                            initialItem.chatId,
+                                            initialItem.messageId
+                                        )
+                                        if (refreshed != null) {
+                                            currentFileId.set(refreshed)
+                                        }
+                                        inFlightWindows.remove(window.offset)
+                                        nextWindowOffset.updateAndGet { cur -> min(cur, window.offset) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    dispatchParallelWindows()
+
                     val watchdogJob = launch {
                         while (true) {
                             delay(WATCHDOG_POLL_MS)
@@ -536,15 +673,11 @@ class ChunkDownloadManager private constructor(
                                 if (refreshed != null) {
                                     currentFileId.set(refreshed)
                                 }
-                                manager.sendRequest(
-                                    TdApi.DownloadFile(
-                                        currentFileId.get(),
-                                        DOWNLOAD_PRIORITY,
-                                        currentOffset.get(),
-                                        0L,
-                                        false
-                                    )
-                                )
+                                inFlightWindows.clear()
+                                val resumePrefix = synchronized(rangeLock) { downloadedRanges[0L] ?: currentOffset.get() }
+                                nextWindowOffset.set(alignToWindow(resumePrefix))
+                                finalFinalizeTriggered.set(false)
+                                dispatchParallelWindows()
                                 lastProgressAtMs.set(System.currentTimeMillis())
                             }
                         }
@@ -554,11 +687,44 @@ class ChunkDownloadManager private constructor(
                         completedFile = manager.fileUpdates
                             .filter { it.id == currentFileId.get() }
                             .filter { file ->
-                                val downloaded = computeReportedDownloadedBytes(file, initialItem.fileSize)
+                                val local = file.local
+                                val mergedTotal = if (local != null && initialItem.fileSize > 0L) {
+                                    synchronized(rangeLock) {
+                                        if (local.downloadedPrefixSize > 0L) {
+                                            mergeByteRange(
+                                                downloadedRanges,
+                                                0L,
+                                                local.downloadedPrefixSize.coerceAtMost(initialItem.fileSize)
+                                            )
+                                        }
+                                        if (local.downloadedPrefixSize > 0L && local.downloadOffset >= 0L) {
+                                            val end = (local.downloadOffset + local.downloadedPrefixSize)
+                                                .coerceAtMost(initialItem.fileSize)
+                                            mergeByteRange(downloadedRanges, local.downloadOffset, end)
+                                        }
+                                        if (local.downloadedSize > 0L) {
+                                            mergeByteRange(
+                                                downloadedRanges,
+                                                0L,
+                                                local.downloadedSize.coerceAtMost(initialItem.fileSize)
+                                            )
+                                        }
+                                        totalCoveredBytes(downloadedRanges)
+                                    }
+                                } else {
+                                    computeReportedDownloadedBytes(file, initialItem.fileSize)
+                                }
+                                totalBytesReceived = maxOf(
+                                    totalBytesReceived,
+                                    mergedTotal,
+                                    computeReportedDownloadedBytes(file, initialItem.fileSize)
+                                )
+                                val downloaded = totalBytesReceived
                                 val prev = currentOffset.get()
                                 if (downloaded > prev) {
                                     currentOffset.set(downloaded)
                                     lastProgressAtMs.set(System.currentTimeMillis())
+                                    dispatchParallelWindows()
                                 }
 
                                 val localInfo = file.local
@@ -999,8 +1165,10 @@ class ChunkDownloadManager private constructor(
         }
 
         private const val DOWNLOAD_PRIORITY = 32
-        internal const val PARALLEL_CHUNKS = 4
-        internal const val CHUNK_SIZE_BYTES = 1_048_576L // 1 MB (128 KB aligned)
+        internal const val WINDOW_SIZE = 524_288L // 512 KB (Telegram native MTProto part size)
+        internal const val MAX_PARALLEL_WINDOWS = 4
+        internal const val PARALLEL_CHUNKS = MAX_PARALLEL_WINDOWS
+        internal const val CHUNK_SIZE_BYTES = WINDOW_SIZE
         internal const val CHUNK_ALIGN_BYTES = 131_072L // 128 KB
         private const val WATCHDOG_POLL_MS = 5_000L
         private const val STALL_TIMEOUT_MS = 20_000L
@@ -1008,6 +1176,48 @@ class ChunkDownloadManager private constructor(
         private const val EMA_WINDOW_SECONDS = 3.0
         private const val EMA_ALPHA = 0.3
         private const val META_CHECKPOINT_INTERVAL_BYTES = 2L * 1024L * 1024L
+
+        internal fun alignToWindow(offset: Long): Long {
+            if (offset <= 0L) return 0L
+            return (offset / WINDOW_SIZE) * WINDOW_SIZE
+        }
+
+        internal fun mergeByteRange(ranges: TreeMap<Long, Long>, start: Long, end: Long): Long {
+            if (end <= start) return totalCoveredBytes(ranges)
+            var mergedStart = start
+            var mergedEnd = end
+
+            val floorEntry = ranges.floorEntry(mergedStart)
+            if (floorEntry != null && floorEntry.value >= mergedStart) {
+                mergedStart = min(mergedStart, floorEntry.key)
+                mergedEnd = maxOf(mergedEnd, floorEntry.value)
+                ranges.remove(floorEntry.key)
+            }
+
+            while (true) {
+                val ceilEntry = ranges.ceilingEntry(mergedStart) ?: break
+                if (ceilEntry.key > mergedEnd) break
+                mergedEnd = maxOf(mergedEnd, ceilEntry.value)
+                ranges.remove(ceilEntry.key)
+            }
+
+            ranges[mergedStart] = mergedEnd
+            return totalCoveredBytes(ranges)
+        }
+
+        internal fun totalCoveredBytes(ranges: TreeMap<Long, Long>): Long {
+            var total = 0L
+            for ((s, e) in ranges) {
+                if (e > s) total += (e - s)
+            }
+            return total
+        }
+
+        internal fun isRangeCovered(ranges: TreeMap<Long, Long>, start: Long, end: Long): Boolean {
+            if (end <= start) return true
+            val floor = ranges.floorEntry(start) ?: return false
+            return floor.value >= end
+        }
 
         internal fun alignTo128Kb(offset: Long): Long {
             if (offset <= 0L) return 0L
