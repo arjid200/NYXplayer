@@ -14,7 +14,16 @@ import android.provider.MediaStore
 import android.util.Rational
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.toArgb
+import androidx.media3.ui.CaptionStyleCompat
+import com.nyxplayer.app.player.ActiveExternalSubtitle
+import com.nyxplayer.app.player.OnlineSubtitleTrack
+import com.nyxplayer.app.player.SubtitleRepository
+import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -187,9 +196,17 @@ fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val coroutineScope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    val subtitleRepository = remember(context) { SubtitleRepository(context) }
+    var activeExternalSubtitle by remember { mutableStateOf<ActiveExternalSubtitle?>(null) }
+    var subtitleOffsetMs by remember { mutableLongStateOf(0L) }
+    var onlineSubtitles by remember { mutableStateOf<List<OnlineSubtitleTrack>>(emptyList()) }
+    var isSearchingSubtitles by remember { mutableStateOf(false) }
+    var subtitleStatusMsg by remember { mutableStateOf<String?>(null) }
 
     val parsedTitleInfo = remember(item.fileName) {
         when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
@@ -297,6 +314,12 @@ fun PlayerScreen(
         }
     }
 
+    val baseMediaUri = remember(item.itemKey, localCompletedUri) {
+        localCompletedUri ?: Uri.parse(
+            "nyx://tdlib/${item.chatId}/${item.messageId}/${item.fileId}/${Uri.encode(item.fileName)}"
+        )
+    }
+
     val exoPlayer = remember(item.itemKey, localCompletedUri) {
         val dataSourceFactory = TdlibStreamingDataSource.Factory(
             tdlibManager = tdlibManager,
@@ -311,13 +334,54 @@ fun PlayerScreen(
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
             .apply {
-                val mediaUri = localCompletedUri ?: Uri.parse(
-                    "nyx://tdlib/${item.chatId}/${item.messageId}/${item.fileId}/${Uri.encode(item.fileName)}"
-                )
-                setMediaItem(MediaItem.Builder().setUri(mediaUri).build())
+                setMediaItem(MediaItem.Builder().setUri(baseMediaUri).build())
                 playWhenReady = true
                 prepare()
             }
+    }
+
+    fun hotSwapExternalSubtitle(subtitle: ActiveExternalSubtitle?, offsetMs: Long) {
+        coroutineScope.launch {
+            val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = exoPlayer.playWhenReady
+            val builder = MediaItem.Builder().setUri(baseMediaUri)
+            if (subtitle != null) {
+                val syncedUri = subtitleRepository.buildSyncedSubtitleUri(subtitle, offsetMs)
+                val config = MediaItem.SubtitleConfiguration.Builder(syncedUri)
+                    .setMimeType(subtitle.mimeType)
+                    .setLanguage(subtitle.langCode)
+                    .setLabel(subtitle.displayName)
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build()
+                builder.setSubtitleConfigurations(listOf(config))
+            }
+            exoPlayer.setMediaItem(builder.build(), resumePos)
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subtitle == null)
+                .build()
+            exoPlayer.playWhenReady = wasPlaying
+            exoPlayer.prepare()
+        }
+    }
+
+    val openSubtitleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { docUri ->
+        if (docUri != null) {
+            coroutineScope.launch {
+                subtitleStatusMsg = "Importing subtitle..."
+                subtitleRepository.importLocalSubtitle(item, docUri)
+                    .onSuccess { imported ->
+                        activeExternalSubtitle = imported
+                        subtitleOffsetMs = 0L
+                        subtitleStatusMsg = "Loaded ${imported.displayName}"
+                        hotSwapExternalSubtitle(imported, 0L)
+                    }
+                    .onFailure { err ->
+                        subtitleStatusMsg = err.message ?: "Failed to import subtitle"
+                    }
+            }
+        }
     }
 
     val playbackPositionStore = remember(context) {
@@ -705,6 +769,19 @@ fun PlayerScreen(
                     useController = false
                     player = exoPlayer
                     resizeMode = aspectMode.resizeMode
+                    subtitleView?.apply {
+                        setStyle(
+                            CaptionStyleCompat(
+                                android.graphics.Color.WHITE,
+                                Color.Black.copy(alpha = 0.65f).toArgb(),
+                                android.graphics.Color.TRANSPARENT,
+                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                                android.graphics.Color.BLACK,
+                                null
+                            )
+                        )
+                        setFractionalTextSize(0.052f)
+                    }
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -1358,6 +1435,11 @@ fun PlayerScreen(
                 AppleTvTracksSheetContent(
                     audioChoices = audioChoices,
                     subtitleChoices = subtitleChoices,
+                    activeExternalSubtitle = activeExternalSubtitle,
+                    subtitleOffsetMs = subtitleOffsetMs,
+                    onlineSubtitles = onlineSubtitles,
+                    isSearchingSubtitles = isSearchingSubtitles,
+                    subtitleStatusMsg = subtitleStatusMsg,
                     onSelectAudio = { choice ->
                         val params = exoPlayer.trackSelectionParameters.buildUpon()
                             .setOverrideForType(
@@ -1368,17 +1450,68 @@ fun PlayerScreen(
                         showTracksSheet = false
                     },
                     onSelectSubtitle = { choice ->
-                        val builder = exoPlayer.trackSelectionParameters.buildUpon()
-                        if (choice == null) {
-                            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        if (activeExternalSubtitle != null && choice == null) {
+                            activeExternalSubtitle = null
+                            subtitleOffsetMs = 0L
+                            hotSwapExternalSubtitle(null, 0L)
                         } else {
-                            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                .setOverrideForType(
-                                    TrackSelectionOverride(choice.group.mediaTrackGroup, choice.trackIndex)
-                                )
+                            val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                            if (choice == null) {
+                                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            } else {
+                                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(
+                                        TrackSelectionOverride(choice.group.mediaTrackGroup, choice.trackIndex)
+                                    )
+                            }
+                            exoPlayer.trackSelectionParameters = builder.build()
                         }
-                        exoPlayer.trackSelectionParameters = builder.build()
                         showTracksSheet = false
+                    },
+                    onImportLocalSubtitle = {
+                        openSubtitleLauncher.launch(
+                            arrayOf("application/x-subrip", "text/vtt", "text/plain", "*/*")
+                        )
+                    },
+                    onSearchOnlineSubtitles = {
+                        coroutineScope.launch {
+                            isSearchingSubtitles = true
+                            subtitleStatusMsg = null
+                            subtitleRepository.searchSubtitles(item)
+                                .onSuccess { list ->
+                                    onlineSubtitles = list
+                                    if (list.isEmpty()) {
+                                        subtitleStatusMsg = "No online subtitles found"
+                                    }
+                                }
+                                .onFailure { err ->
+                                    subtitleStatusMsg = err.message ?: "Subtitle search failed"
+                                }
+                            isSearchingSubtitles = false
+                        }
+                    },
+                    onSelectOnlineSubtitle = { track ->
+                        coroutineScope.launch {
+                            subtitleStatusMsg = "Downloading ${track.langLabel}..."
+                            subtitleRepository.downloadSubtitle(item, track)
+                                .onSuccess { loaded ->
+                                    activeExternalSubtitle = loaded
+                                    subtitleOffsetMs = 0L
+                                    subtitleStatusMsg = "Loaded ${loaded.displayName}"
+                                    hotSwapExternalSubtitle(loaded, 0L)
+                                    showTracksSheet = false
+                                }
+                                .onFailure { err ->
+                                    subtitleStatusMsg = err.message ?: "Download failed"
+                                }
+                        }
+                    },
+                    onAdjustSubtitleOffsetMs = { newOffset ->
+                        val clamped = newOffset.coerceIn(-5_000L, 5_000L)
+                        subtitleOffsetMs = clamped
+                        activeExternalSubtitle?.let { sub ->
+                            hotSwapExternalSubtitle(sub, clamped)
+                        }
                     }
                 )
             }
@@ -1502,8 +1635,17 @@ private fun AppleTvPillScrubber(
 private fun AppleTvTracksSheetContent(
     audioChoices: List<TrackChoice>,
     subtitleChoices: List<TrackChoice>,
+    activeExternalSubtitle: ActiveExternalSubtitle?,
+    subtitleOffsetMs: Long,
+    onlineSubtitles: List<OnlineSubtitleTrack>,
+    isSearchingSubtitles: Boolean,
+    subtitleStatusMsg: String?,
     onSelectAudio: (TrackChoice) -> Unit,
-    onSelectSubtitle: (TrackChoice?) -> Unit
+    onSelectSubtitle: (TrackChoice?) -> Unit,
+    onImportLocalSubtitle: () -> Unit,
+    onSearchOnlineSubtitles: () -> Unit,
+    onSelectOnlineSubtitle: (OnlineSubtitleTrack) -> Unit,
+    onAdjustSubtitleOffsetMs: (Long) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1590,7 +1732,7 @@ private fun AppleTvTracksSheetContent(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column {
-                val noneSelected = subtitleChoices.none { it.isSelected }
+                val noneSelected = subtitleChoices.none { it.isSelected } && activeExternalSubtitle == null
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1641,8 +1783,215 @@ private fun AppleTvTracksSheetContent(
                         }
                     }
                 }
+                if (activeExternalSubtitle != null) {
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = activeExternalSubtitle.displayName,
+                            color = AppleTvColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = AppleTvColors.Emerald,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
+
+        if (activeExternalSubtitle != null && activeExternalSubtitle.isSrtOrVtt) {
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "SUBTITLE DELAY / SYNC",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AppleTvColors.TextSecondary,
+                letterSpacing = 0.6.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = AppleTvColors.SecondarySurface,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = { onAdjustSubtitleOffsetMs(subtitleOffsetMs - 200L) },
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "-0.2s",
+                            color = AppleTvColors.TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                    val offsetSec = subtitleOffsetMs / 1000.0
+                    Text(
+                        text = String.format(Locale.US, "%+.1fs", offsetSec),
+                        color = AppleTvColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (subtitleOffsetMs != 0L) {
+                            Surface(
+                                onClick = { onAdjustSubtitleOffsetMs(0L) },
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.10f)
+                            ) {
+                                Text(
+                                    text = "Reset",
+                                    color = AppleTvColors.TextSecondary,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = { onAdjustSubtitleOffsetMs(subtitleOffsetMs + 200L) },
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "+0.2s",
+                                color = AppleTvColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Import Local Subtitle + Search Online Subtitles
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                onClick = onImportLocalSubtitle,
+                shape = RoundedCornerShape(12.dp),
+                color = AppleTvColors.SecondarySurface,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = "Import .srt / .vtt",
+                    color = AppleTvColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                )
+            }
+            Surface(
+                onClick = onSearchOnlineSubtitles,
+                shape = RoundedCornerShape(12.dp),
+                color = AppleTvColors.TextPrimary,
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isSearchingSubtitles) {
+                        CircularProgressIndicator(
+                            color = AppleTvColors.Background,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = if (isSearchingSubtitles) "Searching..." else "Search Online",
+                        color = AppleTvColors.Background,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        if (subtitleStatusMsg != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = subtitleStatusMsg,
+                fontSize = 12.sp,
+                color = AppleTvColors.TextSecondary
+            )
+        }
+
+        if (onlineSubtitles.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "ONLINE SUBTITLES (OPENSUBTITLES)",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AppleTvColors.TextSecondary,
+                letterSpacing = 0.6.sp
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = AppleTvColors.SecondarySurface,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column {
+                    onlineSubtitles.take(15).forEachIndexed { idx, track ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectOnlineSubtitle(track) }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${track.langLabel} (${track.langCode.uppercase(Locale.US)})",
+                                color = AppleTvColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "Download",
+                                color = AppleTvColors.CyanAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (idx < minOf(14, onlineSubtitles.lastIndex)) {
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                        }
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(20.dp))
     }
 }
