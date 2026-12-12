@@ -41,6 +41,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -319,98 +322,103 @@ fun MainNavigation(
             .background(AppleTvColors.Background)
             .nestedScroll(scrollMorphConnection)
     ) {
-        Scaffold(
-            containerColor = AppleTvColors.Background,
-            bottomBar = {
-                AppleTvFloatingBottomBar(
-                    currentTab = currentTab,
-                    activeDownloadsCount = activeDownloadTasks.size,
-                    isCondensed = isNavCondensed,
-                    onExpand = { isNavCondensed = false },
-                    onSelectTab = { tab ->
-                        if (tab != currentTab) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            currentTab = tab
-                        }
-                        isNavCondensed = false
-                    }
-                )
-            }
-        ) { innerPadding ->
-            val bottomPad = PaddingValues(bottom = innerPadding.calculateBottomPadding())
-            AnimatedContent(
-                targetState = currentTab,
-                transitionSpec = {
-                    val fadeSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 420f)
-                    fadeIn(fadeSpring) togetherWith fadeOut(fadeSpring)
-                },
-                label = "appleTvTabSwitch"
-            ) { tab ->
-                stateHolder.SaveableStateProvider(key = tab.name) {
-                    when (tab) {
-                        AppleTvTab.WATCH_NOW -> WatchNowScreen(
-                            groupedLibrary = groupedLibrary,
-                            catalogDownloads = catalogDownloads,
-                            activeDownloadTasks = activeDownloadTasks,
-                            continueWatchingItems = continueWatchingItems,
-                            connectionState = connectionState,
-                            allowedUserId = allowedUserId,
-                            showBatteryBanner = !isIgnoringBattery && !batteryBannerDismissed,
-                            onDismissBatteryBanner = onDismissBatteryBanner,
-                            onOpenSettings = onOpenSettings,
-                            onOpenBotSetup = onOpenBotSetup,
-                            onOpenDetail = openDetail,
-                            onPlayItem = playItemSmart,
-                            onStartOrResumeDownload = onStartOrResumeDownload,
-                            onPauseDownload = onPauseDownload,
-                            onEnqueueBatch = onEnqueueBatch,
-                            bottomBarPadding = bottomPad
-                        )
+        val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val bottomPad = PaddingValues(bottom = 86.dp + navBottomInset)
 
-                        AppleTvTab.MOVIES -> MoviesTabScreen(
-                            movies = groupedLibrary.movies,
-                            downloads = catalogDownloads,
-                            onOpenDetail = { movie -> openDetail(movie, null) },
-                            onPlayMovie = playItemSmart,
-                            bottomBarPadding = bottomPad
-                        )
+        AnimatedContent(
+            targetState = currentTab,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                val fadeSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 420f)
+                fadeIn(fadeSpring) togetherWith fadeOut(fadeSpring)
+            },
+            label = "appleTvTabSwitch"
+        ) { tab ->
+            stateHolder.SaveableStateProvider(key = tab.name) {
+                when (tab) {
+                    AppleTvTab.WATCH_NOW -> WatchNowScreen(
+                        groupedLibrary = groupedLibrary,
+                        catalogDownloads = catalogDownloads,
+                        activeDownloadTasks = activeDownloadTasks,
+                        continueWatchingItems = continueWatchingItems,
+                        connectionState = connectionState,
+                        allowedUserId = allowedUserId,
+                        showBatteryBanner = !isIgnoringBattery && !batteryBannerDismissed,
+                        onDismissBatteryBanner = onDismissBatteryBanner,
+                        onOpenSettings = onOpenSettings,
+                        onOpenBotSetup = onOpenBotSetup,
+                        onOpenDetail = openDetail,
+                        onPlayItem = playItemSmart,
+                        onStartOrResumeDownload = onStartOrResumeDownload,
+                        onPauseDownload = onPauseDownload,
+                        onEnqueueBatch = onEnqueueBatch,
+                        bottomBarPadding = bottomPad
+                    )
 
-                        AppleTvTab.TV_SHOWS -> TvShowsTabScreen(
-                            seriesFolders = groupedLibrary.seriesFolders,
-                            onOpenDetail = { folder -> openDetail(folder, null) },
-                            onPlaySeries = { folder ->
-                                firstPlayableItem(folder)?.let(playItemSmart)
-                            },
-                            bottomBarPadding = bottomPad
-                        )
+                    AppleTvTab.MOVIES -> MoviesTabScreen(
+                        movies = groupedLibrary.movies,
+                        downloads = catalogDownloads,
+                        onOpenDetail = { movie -> openDetail(movie, null) },
+                        onPlayMovie = playItemSmart,
+                        bottomBarPadding = bottomPad
+                    )
 
-                        AppleTvTab.LIBRARY -> LibraryTabScreen(
-                            localFiles = localFiles,
-                            folderLabel = folderLabel,
-                            allCatalogItems = allCatalogItems,
-                            groupedLibrary = groupedLibrary,
-                            downloads = catalogDownloads,
-                            activeDownloadTasks = activeDownloadTasks,
-                            onRescanFolder = onRescanLocalLibrary,
-                            onPlayLocalFile = onPlayLocalFile,
-                            onDeleteLocalFile = { local ->
-                                onDeleteLocalFile(local.mediaStoreUri, local.displayName, null)
-                            },
-                            onPauseDownload = onPauseDownload,
-                            onStartOrResumeDownload = onStartOrResumeDownload,
-                            onOpenDetail = openDetail,
-                            bottomBarPadding = bottomPad
-                        )
+                    AppleTvTab.TV_SHOWS -> TvShowsTabScreen(
+                        seriesFolders = groupedLibrary.seriesFolders,
+                        onOpenDetail = { folder -> openDetail(folder, null) },
+                        onPlaySeries = { folder ->
+                            firstPlayableItem(folder)?.let(playItemSmart)
+                        },
+                        bottomBarPadding = bottomPad
+                    )
 
-                        AppleTvTab.SEARCH -> SearchTabScreen(
-                            groupedLibrary = groupedLibrary,
-                            downloads = catalogDownloads,
-                            onOpenDetail = openDetail,
-                            bottomBarPadding = bottomPad
-                        )
-                    }
+                    AppleTvTab.LIBRARY -> LibraryTabScreen(
+                        localFiles = localFiles,
+                        folderLabel = folderLabel,
+                        allCatalogItems = allCatalogItems,
+                        groupedLibrary = groupedLibrary,
+                        downloads = catalogDownloads,
+                        activeDownloadTasks = activeDownloadTasks,
+                        onRescanFolder = onRescanLocalLibrary,
+                        onPlayLocalFile = onPlayLocalFile,
+                        onDeleteLocalFile = { local ->
+                            onDeleteLocalFile(local.mediaStoreUri, local.displayName, null)
+                        },
+                        onPauseDownload = onPauseDownload,
+                        onStartOrResumeDownload = onStartOrResumeDownload,
+                        onOpenDetail = openDetail,
+                        bottomBarPadding = bottomPad
+                    )
+
+                    AppleTvTab.SEARCH -> SearchTabScreen(
+                        groupedLibrary = groupedLibrary,
+                        downloads = catalogDownloads,
+                        onOpenDetail = openDetail,
+                        bottomBarPadding = bottomPad
+                    )
                 }
             }
+        }
+
+        // True Floating Liquid Glass Bottom Navigation Bar + Detached Search Circle
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+        ) {
+            AppleTvFloatingBottomBar(
+                currentTab = currentTab,
+                activeDownloadsCount = activeDownloadTasks.size,
+                isCondensed = isNavCondensed,
+                onExpand = { isNavCondensed = false },
+                onSelectTab = { tab ->
+                    if (tab != currentTab) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentTab = tab
+                    }
+                    isNavCondensed = false
+                }
+            )
         }
 
         // Apple TV Full-Screen Detail View Overlay
