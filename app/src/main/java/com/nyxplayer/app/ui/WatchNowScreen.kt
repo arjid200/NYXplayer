@@ -71,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -644,6 +645,9 @@ private fun AppleTvHeroPager(
     onOpenDetails: (MediaLibraryEntry) -> Unit
 ) {
     val pagerState = rememberPagerState(pageCount = { entries.size })
+    val configuration = LocalConfiguration.current
+    val heroHeight = (configuration.screenHeightDp.dp * 0.62f).coerceIn(420.dp, 580.dp)
+    val heroTitleSize = if (configuration.screenWidthDp < 360) 24.sp else 30.sp
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -653,7 +657,7 @@ private fun AppleTvHeroPager(
             state = pagerState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(540.dp)
+                .height(heroHeight)
         ) { page ->
             val entry = entries[page]
             val title = when (entry) {
@@ -764,7 +768,7 @@ private fun AppleTvHeroPager(
                     // Large uppercase cinema-style title
                     Text(
                         text = title.uppercase(Locale.US),
-                        fontSize = 30.sp,
+                        fontSize = heroTitleSize,
                         fontWeight = FontWeight.Black,
                         letterSpacing = 1.5.sp,
                         color = AppleTvColors.TextPrimary,
@@ -917,6 +921,8 @@ private fun AppleTvPortraitPosterCard(
     isSelected: Boolean = false
 ) {
     val palette = remember(title) { posterPaletteForTitle(title) }
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
+    val cardWidth = ((screenWidthDp - 40.dp) / 2.6f).coerceIn(112.dp, 150.dp)
     val selScale by animateFloatAsState(
         targetValue = if (isSelected) 0.96f else 1f,
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
@@ -924,7 +930,7 @@ private fun AppleTvPortraitPosterCard(
     )
     Column(
         modifier = modifier
-            .width(136.dp)
+            .width(cardWidth)
             .graphicsLayer {
                 scaleX = selScale
                 scaleY = selScale
@@ -938,8 +944,8 @@ private fun AppleTvPortraitPosterCard(
     ) {
         Box(
             modifier = Modifier
-                .width(136.dp)
-                .height(204.dp)
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
                 .clip(RoundedCornerShape(14.dp))
                 .background(AppleTvColors.CardSurface)
         ) {

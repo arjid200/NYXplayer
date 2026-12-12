@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
@@ -467,7 +468,7 @@ fun MainNavigation(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             if (isSelectionMode) {
                 AppleTvSelectionActionBar(
@@ -608,231 +609,232 @@ private fun AppleTvFloatingBottomBar(
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
         label = "navMorphFraction"
     )
-    val barHeight by animateDpAsState(
-        targetValue = if (isCondensed) 48.dp else 60.dp,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
-        label = "navBarHeight"
-    )
-    val searchSize by animateDpAsState(
-        targetValue = if (isCondensed) 48.dp else 60.dp,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
-        label = "searchBtnSize"
-    )
-    val slotWidthDp by animateDpAsState(
-        targetValue = if (isCondensed) 48.dp else 60.dp,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
-        label = "navSlotWidth"
-    )
 
-    val activeMainIndex = mainTabs.indexOf(currentTab)
-    var barWidthPx by remember { mutableStateOf(1f) }
-    var isHoldingLens by remember { mutableStateOf(false) }
-    var dragLensCenterPx by remember { mutableStateOf<Float?>(null) }
-    var hoveredTabIndex by remember { mutableStateOf<Int?>(null) }
-
-    val slotWidthPx = (barWidthPx / mainTabs.size.toFloat()).coerceAtLeast(1f)
-    val targetLensX = when {
-        dragLensCenterPx != null -> {
-            (dragLensCenterPx!! - slotWidthPx / 2f).coerceIn(0f, (barWidthPx - slotWidthPx).coerceAtLeast(0f))
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isCompactWidth = maxWidth < 360.dp
+        val targetNavHeight = when {
+            isCondensed -> 48.dp
+            isCompactWidth -> 52.dp
+            else -> 58.dp
         }
-        activeMainIndex >= 0 -> activeMainIndex * slotWidthPx
-        else -> 0f
-    }
-    val animatedLensX by animateFloatAsState(
-        targetValue = targetLensX,
-        animationSpec = spring(stiffness = 700f, dampingRatio = 0.78f),
-        label = "holdSlideLensX"
-    )
-    val lensScale by animateFloatAsState(
-        targetValue = if (isHoldingLens) 1.06f else 1f,
-        animationSpec = spring(stiffness = 700f, dampingRatio = 0.78f),
-        label = "holdSlideLensScale"
-    )
+        val navHeight by animateDpAsState(
+            targetValue = targetNavHeight,
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+            label = "navBarHeight"
+        )
+        val labelFontSize = if (isCompactWidth) 9.sp else 10.sp
 
-    Row(
-        modifier = Modifier.wrapContentWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Main Floating Island Pill (4 tabs + sliding Hold-and-Slide glass lens)
-        Box(
-            modifier = Modifier
-                .wrapContentWidth()
-                .height(barHeight)
+        val activeMainIndex = mainTabs.indexOf(currentTab)
+        var barWidthPx by remember { mutableStateOf(1f) }
+        var isHoldingLens by remember { mutableStateOf(false) }
+        var dragLensCenterPx by remember { mutableStateOf<Float?>(null) }
+        var hoveredTabIndex by remember { mutableStateOf<Int?>(null) }
+
+        val slotWidthPx = (barWidthPx / mainTabs.size.toFloat()).coerceAtLeast(1f)
+        val targetLensX = when {
+            dragLensCenterPx != null -> {
+                (dragLensCenterPx!! - slotWidthPx / 2f).coerceIn(0f, (barWidthPx - slotWidthPx).coerceAtLeast(0f))
+            }
+            activeMainIndex >= 0 -> activeMainIndex * slotWidthPx
+            else -> 0f
+        }
+        val animatedLensX by animateFloatAsState(
+            targetValue = targetLensX,
+            animationSpec = spring(stiffness = 700f, dampingRatio = 0.78f),
+            label = "holdSlideLensX"
+        )
+        val lensScale by animateFloatAsState(
+            targetValue = if (isHoldingLens) 1.06f else 1f,
+            animationSpec = spring(stiffness = 700f, dampingRatio = 0.78f),
+            label = "holdSlideLensScale"
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Multi-layer see-through Liquid Glass background with crisp rounded specular rim
+            // Main Floating Island Pill (4 equal weight tabs + Hold-and-Slide glass lens)
             Box(
                 modifier = Modifier
-                    .matchParentSize()
-                    .liquidGlass(CircleShape)
-            )
-
-            Box(
-                modifier = Modifier
-                    .wrapContentWidth()
-                    .height(barHeight)
-                    .padding(horizontal = 8.dp)
-                    .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-                    .pointerInput(mainTabs, isCondensed) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            if (isCondensed) onExpand()
-                            isHoldingLens = true
-                            val slotW = (barWidthPx / mainTabs.size.toFloat()).coerceAtLeast(1f)
-                            var lastIndex = (down.position.x / slotW).toInt().coerceIn(0, mainTabs.lastIndex)
-                            dragLensCenterPx = down.position.x
-                            hoveredTabIndex = lastIndex
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-
-                            try {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) {
-                                        change.consume()
-                                        break
-                                    }
-                                    change.consume()
-                                    dragLensCenterPx = change.position.x
-                                    val idx = (change.position.x / slotW).toInt().coerceIn(0, mainTabs.lastIndex)
-                                    if (idx != lastIndex) {
-                                        lastIndex = idx
-                                        hoveredTabIndex = idx
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                }
-                                onSelectTab(mainTabs[lastIndex])
-                            } finally {
-                                isHoldingLens = false
-                                dragLensCenterPx = null
-                                hoveredTabIndex = null
-                            }
-                        }
-                    },
-                contentAlignment = Alignment.CenterStart
+                    .weight(1f)
+                    .height(navHeight)
             ) {
-                if (activeMainIndex >= 0 || isHoldingLens) {
-                    Box(
-                        modifier = Modifier
-                            .width(slotWidthDp)
-                            .height(barHeight - 10.dp)
-                            .graphicsLayer {
-                                translationX = animatedLensX
-                                scaleX = lensScale
-                                scaleY = lensScale
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .liquidGlass(CircleShape)
+                )
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp)
+                        .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                        .pointerInput(mainTabs, isCondensed) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (isCondensed) onExpand()
+                                isHoldingLens = true
+                                val slotW = (barWidthPx / mainTabs.size.toFloat()).coerceAtLeast(1f)
+                                var lastIndex = (down.position.x / slotW).toInt().coerceIn(0, mainTabs.lastIndex)
+                                dragLensCenterPx = down.position.x
+                                hoveredTabIndex = lastIndex
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+
+                                try {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            change.consume()
+                                            break
+                                        }
+                                        change.consume()
+                                        dragLensCenterPx = change.position.x
+                                        val idx = (change.position.x / slotW).toInt().coerceIn(0, mainTabs.lastIndex)
+                                        if (idx != lastIndex) {
+                                            lastIndex = idx
+                                            hoveredTabIndex = idx
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                    onSelectTab(mainTabs[lastIndex])
+                                } finally {
+                                    isHoldingLens = false
+                                    dragLensCenterPx = null
+                                    hoveredTabIndex = null
+                                }
                             }
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = if (isHoldingLens) 0.22f else 0.18f))
-                            .border(
-                                width = 0.8.dp,
-                                brush = Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.45f),
-                                        Color.White.copy(alpha = 0.12f)
-                                    )
-                                ),
-                                shape = CircleShape
-                            )
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.wrapContentWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                        },
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    mainTabs.forEachIndexed { idx, tab ->
-                        val selected = if (hoveredTabIndex != null) hoveredTabIndex == idx else currentTab == tab
-                        val tint = if (selected) AppleTvColors.TextPrimary else AppleTvColors.TextSecondary
+                    val slotWidthDp = this.maxWidth / mainTabs.size
 
+                    if (activeMainIndex >= 0 || isHoldingLens) {
                         Box(
                             modifier = Modifier
                                 .width(slotWidthDp)
-                                .height(barHeight - 10.dp)
-                                .clip(CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                                .height(navHeight - 10.dp)
+                                .graphicsLayer {
+                                    translationX = animatedLensX
+                                    scaleX = lensScale
+                                    scaleY = lensScale
+                                }
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = if (isHoldingLens) 0.22f else 0.18f))
+                                .border(
+                                    width = 0.8.dp,
+                                    brush = Brush.verticalGradient(
+                                        listOf(
+                                            Color.White.copy(alpha = 0.45f),
+                                            Color.White.copy(alpha = 0.12f)
+                                        )
+                                    ),
+                                    shape = CircleShape
+                                )
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        mainTabs.forEachIndexed { idx, tab ->
+                            val selected = if (hoveredTabIndex != null) hoveredTabIndex == idx else currentTab == tab
+                            val tint = if (selected) AppleTvColors.TextPrimary else AppleTvColors.TextSecondary
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(navHeight - 10.dp)
+                                    .clip(CircleShape),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.label,
-                                        tint = tint,
-                                        modifier = Modifier
-                                            .size(22.dp)
-                                            .graphicsLayer {
-                                                val scale = 1f - (morphFraction * 0.06f)
-                                                scaleX = scale
-                                                scaleY = scale
-                                            }
-                                    )
-                                    if (tab == AppleTvTab.LIBRARY && activeDownloadsCount > 0) {
-                                        Box(
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Box {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label,
+                                            tint = tint,
                                             modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .offset(x = 5.dp, y = (-2).dp)
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(AppleTvColors.Emerald)
+                                                .size(21.dp)
+                                                .graphicsLayer {
+                                                    val scale = 1f - (morphFraction * 0.06f)
+                                                    scaleX = scale
+                                                    scaleY = scale
+                                                }
+                                        )
+                                        if (tab == AppleTvTab.LIBRARY && activeDownloadsCount > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .offset(x = 5.dp, y = (-2).dp)
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(AppleTvColors.Emerald)
+                                            )
+                                        }
+                                    }
+                                    if (morphFraction < 0.85f) {
+                                        Text(
+                                            text = tab.label,
+                                            fontSize = labelFontSize,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = tint,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.graphicsLayer {
+                                                alpha = (1f - morphFraction * 1.4f).coerceIn(0f, 1f)
+                                            }
                                         )
                                     }
-                                }
-                                if (morphFraction < 0.85f) {
-                                    Text(
-                                        text = tab.label,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = tint,
-                                        maxLines = 1,
-                                        modifier = Modifier.graphicsLayer {
-                                            alpha = (1f - morphFraction * 1.4f).coerceIn(0f, 1f)
-                                        }
-                                    )
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        Spacer(Modifier.width(10.dp))
-
-        // Right Detached Circular Search Button
-        val searchSelected = currentTab == AppleTvTab.SEARCH
-        val searchInteraction = remember { MutableInteractionSource() }
-        Box(
-            modifier = Modifier.size(searchSize),
-            contentAlignment = Alignment.Center
-        ) {
+            // Right Detached Circular Search Button (always exact square CircleShape)
+            val searchSelected = currentTab == AppleTvTab.SEARCH
+            val searchInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
-                    .matchParentSize()
-                    .liquidGlass(
-                        shape = CircleShape,
-                        backgroundColor = if (searchSelected) {
-                            Color.White.copy(alpha = 0.24f)
-                        } else {
-                            null
-                        }
-                    )
-                    .clickable(
-                        interactionSource = searchInteraction,
-                        indication = null,
-                        onClick = {
-                            if (isCondensed) onExpand()
-                            onSelectTab(AppleTvTab.SEARCH)
-                        }
-                    )
-            )
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = "Search",
-                tint = AppleTvColors.TextPrimary,
-                modifier = Modifier.size(24.dp)
-            )
+                    .requiredSize(navHeight)
+                    .size(navHeight),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .liquidGlass(
+                            shape = CircleShape,
+                            backgroundColor = if (searchSelected) {
+                                Color.White.copy(alpha = 0.24f)
+                            } else {
+                                null
+                            }
+                        )
+                        .clickable(
+                            interactionSource = searchInteraction,
+                            indication = null,
+                            onClick = {
+                                if (isCondensed) onExpand()
+                                onSelectTab(AppleTvTab.SEARCH)
+                            }
+                        )
+                )
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Search",
+                    tint = AppleTvColors.TextPrimary,
+                    modifier = Modifier.size(23.dp)
+                )
+            }
         }
     }
 }
