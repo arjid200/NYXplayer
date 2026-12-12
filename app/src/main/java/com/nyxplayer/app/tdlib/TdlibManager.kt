@@ -2,6 +2,7 @@ package com.nyxplayer.app.tdlib
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.runtime.Immutable
 import com.nyxplayer.app.BuildConfig
 import com.nyxplayer.app.data.UserCredentials
 import com.nyxplayer.app.media.PosterPairingEngine
@@ -38,6 +39,7 @@ sealed interface ConnectionState {
 class TdException(val code: Int, override val message: String) :
     Exception("TDLib error $code: $message")
 
+@Immutable
 data class ForwardedMediaItem(
     val chatId: Long,
     val messageId: Long,

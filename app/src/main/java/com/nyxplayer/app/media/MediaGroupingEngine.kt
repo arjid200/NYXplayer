@@ -1,5 +1,6 @@
 package com.nyxplayer.app.media
 
+import androidx.compose.runtime.Immutable
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import java.util.Locale
 
@@ -7,6 +8,7 @@ sealed interface MediaLibraryEntry {
     val sortTimestamp: Int
 }
 
+@Immutable
 data class MovieEntry(
     val item: ForwardedMediaItem,
     val cleanTitle: String
@@ -14,6 +16,7 @@ data class MovieEntry(
     override val sortTimestamp: Int get() = item.receivedAtEpochSec
 }
 
+@Immutable
 data class EpisodeItem(
     val item: ForwardedMediaItem,
     val seasonNumber: Int,
@@ -21,11 +24,13 @@ data class EpisodeItem(
     val episodeTitle: String
 )
 
+@Immutable
 data class SeasonGroup(
     val seasonNumber: Int,
     val episodes: List<EpisodeItem>
 )
 
+@Immutable
 data class SeriesFolder(
     val seriesTitle: String,
     val seasons: List<SeasonGroup>,
@@ -35,6 +40,7 @@ data class SeriesFolder(
     val posterPath: String? = null
 ) : MediaLibraryEntry
 
+@Immutable
 data class GroupedMediaLibrary(
     val movies: List<MovieEntry>,
     val seriesFolders: List<SeriesFolder>,

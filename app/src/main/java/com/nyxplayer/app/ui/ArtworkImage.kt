@@ -68,7 +68,7 @@ fun ArtworkBackdrop(
     Box(modifier = modifier.background(fallbackBrush)) {
         Crossfade(
             targetState = loadedBitmap,
-            animationSpec = tween(durationMillis = 260),
+            animationSpec = tween(durationMillis = 180),
             label = "artworkCrossfade"
         ) { bitmap ->
             if (bitmap != null) {

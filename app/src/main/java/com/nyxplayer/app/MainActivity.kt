@@ -11,6 +11,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,6 +54,7 @@ import com.nyxplayer.app.ui.SettingsScreen
 import com.nyxplayer.app.ui.SetupScreen
 import com.nyxplayer.app.ui.theme.NyxColors
 import com.nyxplayer.app.ui.theme.NyxTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -161,115 +170,158 @@ class MainActivity : ComponentActivity() {
                     localFiles.firstOrNull { it.mediaStoreUri.toString() == uriStr }
                 }
 
-                when (val loadState = credentialsLoadState) {
-                    is CredentialsLoadState.Loading -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color(0xFF0A0B0F)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(
-                                color = NyxColors.CobaltBright,
-                                modifier = Modifier.size(32.dp),
-                                strokeWidth = 2.5.dp
+                val lifecycleOwner = LocalLifecycleOwner.current
+                val loadedCredentials = (credentialsLoadState as? CredentialsLoadState.Loaded)?.credentials
+                DisposableEffect(lifecycleOwner, loadedCredentials) {
+                    if (loadedCredentials == null) {
+                        onDispose { }
+                    } else {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_START) {
+                                app.tdlibManager.ensureStarted(loadedCredentials)
+                            }
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                scope.launch(Dispatchers.IO) { app.localLibraryManager.scanLibrary() }
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose {
+                            lifecycleOwner.lifecycle.removeObserver(observer)
+                        }
+                    }
+                }
+
+                val currentRouteKey = when {
+                    credentialsLoadState is CredentialsLoadState.Loading -> "loading"
+                    credentialsLoadState is CredentialsLoadState.Missing -> "setup_initial"
+                    activePlayerItem != null || activeLocalFile != null -> "player"
+                    isEditingSettings -> "edit_keys"
+                    isShowingSettings -> "settings"
+                    else -> "home"
+                }
+
+                AnimatedContent(
+                    targetState = currentRouteKey,
+                    transitionSpec = {
+                        val dur = 240
+                        val easing = FastOutSlowInEasing
+                        if (targetState == "player" || initialState == "player") {
+                            fadeIn(tween(dur, easing = easing)) togetherWith
+                                fadeOut(tween(200, easing = easing))
+                        } else if (targetState == "loading" || initialState == "loading") {
+                            fadeIn(tween(180, easing = easing)) togetherWith
+                                fadeOut(tween(160, easing = easing))
+                        } else {
+                            val forward = targetState == "settings" || targetState == "edit_keys"
+                            val slideIn = slideInHorizontally(tween(dur, easing = easing)) { w ->
+                                if (forward) w / 4 else -w / 4
+                            } + fadeIn(tween(dur, easing = easing))
+                            val slideOut = slideOutHorizontally(tween(dur, easing = easing)) { w ->
+                                if (forward) -w / 4 else w / 4
+                            } + fadeOut(tween(200, easing = easing))
+                            slideIn togetherWith slideOut
+                        }
+                    },
+                    label = "rootNavigationTransition"
+                ) { route ->
+                    when (route) {
+                        "loading" -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFF0A0B0F)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    color = NyxColors.CobaltBright,
+                                    modifier = Modifier.size(32.dp),
+                                    strokeWidth = 2.5.dp
+                                )
+                            }
+                        }
+
+                        "setup_initial" -> {
+                            SetupScreen(
+                                initialCredentials = null,
+                                connectionState = connectionState,
+                                canNavigateBack = false,
+                                onBack = {},
+                                onSaveAndConnect = { newCredentials ->
+                                    scope.launch {
+                                        app.saveAndConnect(newCredentials)
+                                    }
+                                },
+                                onClearCredentials = {}
                             )
                         }
-                    }
 
-                    is CredentialsLoadState.Missing -> {
-                        SetupScreen(
-                            initialCredentials = null,
-                            connectionState = connectionState,
-                            canNavigateBack = false,
-                            onBack = {},
-                            onSaveAndConnect = { newCredentials ->
-                                scope.launch {
-                                    app.saveAndConnect(newCredentials)
+                        "player" -> {
+                            when {
+                                activePlayerItem != null -> {
+                                    BackHandler { activePlayerItemKey = null }
+                                    PlayerScreen(
+                                        item = activePlayerItem,
+                                        downloadTaskState = downloads[activePlayerItem.itemKey],
+                                        tdlibManager = app.tdlibManager,
+                                        onBack = { activePlayerItemKey = null }
+                                    )
                                 }
-                            },
-                            onClearCredentials = {}
-                        )
-                    }
 
-                    is CredentialsLoadState.Loaded -> {
-                        val lifecycleOwner = LocalLifecycleOwner.current
-                        DisposableEffect(lifecycleOwner, loadState.credentials) {
-                            val observer = LifecycleEventObserver { _, event ->
-                                if (event == Lifecycle.Event.ON_START) {
-                                    app.tdlibManager.ensureStarted(loadState.credentials)
+                                activeLocalFile != null -> {
+                                    BackHandler { activeLocalFileUri = null }
+                                    val syntheticItem = ForwardedMediaItem(
+                                        chatId = 0L,
+                                        messageId = activeLocalFile.dateModifiedSec,
+                                        fileId = 0,
+                                        fileName = activeLocalFile.displayName,
+                                        fileSize = activeLocalFile.sizeBytes,
+                                        mimeType = activeLocalFile.mimeType,
+                                        senderUserId = 0L,
+                                        receivedAtEpochSec = activeLocalFile.dateModifiedSec.toInt()
+                                    )
+                                    PlayerScreen(
+                                        item = syntheticItem,
+                                        downloadTaskState = null,
+                                        tdlibManager = app.tdlibManager,
+                                        directPlayUri = activeLocalFile.mediaStoreUri,
+                                        onBack = { activeLocalFileUri = null }
+                                    )
                                 }
-                                if (event == Lifecycle.Event.ON_RESUME) {
-                                    scope.launch { app.localLibraryManager.scanLibrary() }
-                                }
-                            }
-                            lifecycleOwner.lifecycle.addObserver(observer)
-                            onDispose {
-                                lifecycleOwner.lifecycle.removeObserver(observer)
                             }
                         }
 
-                        when {
-                            activePlayerItem != null -> {
-                                BackHandler { activePlayerItemKey = null }
-                                PlayerScreen(
-                                    item = activePlayerItem,
-                                    downloadTaskState = downloads[activePlayerItem.itemKey],
-                                    tdlibManager = app.tdlibManager,
-                                    onBack = { activePlayerItemKey = null }
-                                )
-                            }
-
-                            activeLocalFile != null -> {
-                                BackHandler { activeLocalFileUri = null }
-                                val syntheticItem = ForwardedMediaItem(
-                                    chatId = 0L,
-                                    messageId = activeLocalFile.dateModifiedSec,
-                                    fileId = 0,
-                                    fileName = activeLocalFile.displayName,
-                                    fileSize = activeLocalFile.sizeBytes,
-                                    mimeType = activeLocalFile.mimeType,
-                                    senderUserId = 0L,
-                                    receivedAtEpochSec = activeLocalFile.dateModifiedSec.toInt()
-                                )
-                                PlayerScreen(
-                                    item = syntheticItem,
-                                    downloadTaskState = null,
-                                    tdlibManager = app.tdlibManager,
-                                    directPlayUri = activeLocalFile.mediaStoreUri,
-                                    onBack = { activeLocalFileUri = null }
-                                )
-                            }
-
-                            isEditingSettings -> {
-                                BackHandler { isEditingSettings = false }
-                                SetupScreen(
-                                    initialCredentials = loadState.credentials,
-                                    connectionState = connectionState,
-                                    canNavigateBack = true,
-                                    onBack = { isEditingSettings = false },
-                                    onSaveAndConnect = { newCredentials ->
-                                        scope.launch {
-                                            app.saveAndConnect(newCredentials)
-                                        }
-                                    },
-                                    onClearCredentials = {
-                                        scope.launch {
-                                            app.resetCredentials()
-                                            isEditingSettings = false
-                                            isShowingSettings = false
-                                        }
+                        "edit_keys" -> {
+                            val creds = loadedCredentials
+                            BackHandler { isEditingSettings = false }
+                            SetupScreen(
+                                initialCredentials = creds,
+                                connectionState = connectionState,
+                                canNavigateBack = true,
+                                onBack = { isEditingSettings = false },
+                                onSaveAndConnect = { newCredentials ->
+                                    scope.launch {
+                                        app.saveAndConnect(newCredentials)
                                     }
-                                )
-                            }
+                                },
+                                onClearCredentials = {
+                                    scope.launch {
+                                        app.resetCredentials()
+                                        isEditingSettings = false
+                                        isShowingSettings = false
+                                    }
+                                }
+                            )
+                        }
 
-                            isShowingSettings -> {
+                        "settings" -> {
+                            val creds = loadedCredentials
+                            if (creds != null) {
                                 BackHandler { isShowingSettings = false }
                                 val folderLabel = remember(libraryFolderUri, localFiles) {
                                     app.localLibraryManager.currentFolderDisplayLabel()
                                 }
                                 SettingsScreen(
-                                    credentials = loadState.credentials,
+                                    credentials = creds,
                                     connectionState = connectionState,
                                     currentFolderLabel = folderLabel,
                                     isCustomFolder = libraryFolderUri != null,
@@ -290,48 +342,48 @@ class MainActivity : ComponentActivity() {
                                     }
                                 )
                             }
+                        }
 
-                            else -> {
-                                val folderLabel = remember(libraryFolderUri, localFiles) {
-                                    app.localLibraryManager.currentFolderDisplayLabel()
-                                }
-                                HomeScreen(
-                                    mediaItems = mediaItems,
-                                    localFiles = localFiles,
-                                    folderLabel = folderLabel,
-                                    downloads = downloads,
-                                    connectionState = connectionState,
-                                    allowedUserId = loadState.credentials.allowedUserId,
-                                    batteryBannerDismissed = batteryBannerDismissed,
-                                    onDismissBatteryBanner = {
-                                        scope.launch { app.dismissBatteryBanner() }
-                                    },
-                                    onRescanLocalLibrary = {
-                                        scope.launch { app.localLibraryManager.scanLibrary() }
-                                    },
-                                    onStartOrResumeDownload = { item ->
-                                        if (app.localLibraryManager.isDuplicate(item)) {
-                                            pendingDuplicateItem = item
-                                        } else {
-                                            app.startOrResumeDownload(item)
-                                        }
-                                    },
-                                    onPauseDownload = { itemKey -> app.pauseDownload(itemKey) },
-                                    onEnqueueBatch = { items -> app.enqueueOrderedBatch(items) },
-                                    onPauseQueue = { app.pauseAllDownloads() },
-                                    onCancelQueue = { app.cancelBatchQueue() },
-                                    onDeleteCached = { item -> app.chunkDownloadManager.deleteCachedTask(item) },
-                                    onRenameLocalFile = { uri, name -> pendingRenameTarget = uri to name },
-                                    onDeleteLocalFile = { uri, name, linked ->
-                                        pendingDeleteTarget = Triple(uri, name, linked)
-                                    },
-                                    onPlayMedia = { item -> activePlayerItemKey = item.itemKey },
-                                    onPlayLocalFile = { local ->
-                                        activeLocalFileUri = local.mediaStoreUri.toString()
-                                    },
-                                    onOpenSettings = { isShowingSettings = true }
-                                )
+                        else -> {
+                            val folderLabel = remember(libraryFolderUri, localFiles) {
+                                app.localLibraryManager.currentFolderDisplayLabel()
                             }
+                            HomeScreen(
+                                mediaItems = mediaItems,
+                                localFiles = localFiles,
+                                folderLabel = folderLabel,
+                                downloads = downloads,
+                                connectionState = connectionState,
+                                allowedUserId = loadedCredentials?.allowedUserId ?: 0L,
+                                batteryBannerDismissed = batteryBannerDismissed,
+                                onDismissBatteryBanner = {
+                                    scope.launch { app.dismissBatteryBanner() }
+                                },
+                                onRescanLocalLibrary = {
+                                    scope.launch(Dispatchers.IO) { app.localLibraryManager.scanLibrary() }
+                                },
+                                onStartOrResumeDownload = { item ->
+                                    if (app.localLibraryManager.isDuplicate(item)) {
+                                        pendingDuplicateItem = item
+                                    } else {
+                                        app.startOrResumeDownload(item)
+                                    }
+                                },
+                                onPauseDownload = { itemKey -> app.pauseDownload(itemKey) },
+                                onEnqueueBatch = { items -> app.enqueueOrderedBatch(items) },
+                                onPauseQueue = { app.pauseAllDownloads() },
+                                onCancelQueue = { app.cancelBatchQueue() },
+                                onDeleteCached = { item -> app.chunkDownloadManager.deleteCachedTask(item) },
+                                onRenameLocalFile = { uri, name -> pendingRenameTarget = uri to name },
+                                onDeleteLocalFile = { uri, name, linked ->
+                                    pendingDeleteTarget = Triple(uri, name, linked)
+                                },
+                                onPlayMedia = { item -> activePlayerItemKey = item.itemKey },
+                                onPlayLocalFile = { local ->
+                                    activeLocalFileUri = local.mediaStoreUri.toString()
+                                },
+                                onOpenSettings = { isShowingSettings = true }
+                            )
                         }
                     }
                 }

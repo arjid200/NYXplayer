@@ -5,11 +5,17 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -339,7 +345,9 @@ fun HomeScreen(
                             1.dp,
                             if (selected) CinemaViolet else CinemaHairline
                         ),
-                        modifier = Modifier.clickable { selectedFilter = filter }
+                        modifier = Modifier
+                            .bounceClick(targetScale = 0.94f)
+                            .clickable { selectedFilter = filter }
                     ) {
                         Text(
                             text = "${filter.label} ($count)",
@@ -360,7 +368,14 @@ fun HomeScreen(
                     onOpenSettings = onOpenSettings
                 )
             } else {
-                when (selectedFilter) {
+                AnimatedContent(
+                    targetState = selectedFilter,
+                    transitionSpec = {
+                        fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                    },
+                    label = "catalogFilterTransition"
+                ) { activeFilter ->
+                when (activeFilter) {
                     CatalogFilter.ALL -> {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
@@ -369,7 +384,7 @@ fun HomeScreen(
                         ) {
                             val heroEntry = groupedLibrary.allEntries.firstOrNull()
                             if (heroEntry != null) {
-                                item(key = "hero_showcase") {
+                                item(key = "hero_showcase", contentType = "hero") {
                                     FeaturedHeroCard(
                                         entry = heroEntry,
                                         downloads = catalogDownloads,
@@ -410,7 +425,7 @@ fun HomeScreen(
                             }
 
                             if (activeDownloadTasks.isNotEmpty()) {
-                                item(key = "rail_active") {
+                                item(key = "rail_active", contentType = "rail") {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         RailHeader(title = "Continue Watching & Active Downloads")
                                         LazyRow(
@@ -419,7 +434,8 @@ fun HomeScreen(
                                         ) {
                                             items(
                                                 items = activeDownloadTasks,
-                                                key = { "active_${it.first.itemKey}" }
+                                                key = { "active_${it.first.itemKey}" },
+                                                contentType = { "active_poster" }
                                             ) { (item, task) ->
                                                 val parsedMovie = MovieEntry(
                                                     item = item,
@@ -430,7 +446,10 @@ fun HomeScreen(
                                                     taskState = task,
                                                     onClick = {
                                                         selectedDetailsEntryKey = entryKey(parsedMovie)
-                                                    }
+                                                    },
+                                                    modifier = Modifier.animateItem(
+                                                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                                    )
                                                 )
                                             }
                                         }
@@ -439,7 +458,7 @@ fun HomeScreen(
                             }
 
                             if (groupedLibrary.seriesFolders.isNotEmpty()) {
-                                item(key = "rail_series") {
+                                item(key = "rail_series", contentType = "rail") {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         RailHeader(title = "TV Series")
                                         LazyRow(
@@ -448,13 +467,17 @@ fun HomeScreen(
                                         ) {
                                             items(
                                                 items = groupedLibrary.seriesFolders,
-                                                key = { "rail_series_${it.seriesTitle}" }
+                                                key = { "rail_series_${it.seriesTitle}" },
+                                                contentType = { "series_poster" }
                                             ) { folder ->
                                                 SeriesPosterCard(
                                                     folder = folder,
                                                     onClick = {
                                                         selectedDetailsEntryKey = entryKey(folder)
-                                                    }
+                                                    },
+                                                    modifier = Modifier.animateItem(
+                                                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                                    )
                                                 )
                                             }
                                         }
@@ -463,7 +486,7 @@ fun HomeScreen(
                             }
 
                             if (groupedLibrary.movies.isNotEmpty()) {
-                                item(key = "rail_movies") {
+                                item(key = "rail_movies", contentType = "rail") {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         RailHeader(title = "Movies")
                                         LazyRow(
@@ -472,14 +495,18 @@ fun HomeScreen(
                                         ) {
                                             items(
                                                 items = groupedLibrary.movies,
-                                                key = { "rail_movie_${it.item.itemKey}" }
+                                                key = { "rail_movie_${it.item.itemKey}" },
+                                                contentType = { "movie_poster" }
                                             ) { movie ->
                                                 MoviePosterCard(
                                                     movie = movie,
                                                     taskState = catalogDownloads[movie.item.itemKey],
                                                     onClick = {
                                                         selectedDetailsEntryKey = entryKey(movie)
-                                                    }
+                                                    },
+                                                    modifier = Modifier.animateItem(
+                                                        placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                                    )
                                                 )
                                             }
                                         }
@@ -507,7 +534,8 @@ fun HomeScreen(
                             ) {
                                 items(
                                     items = groupedLibrary.movies,
-                                    key = { "grid_movie_${it.item.itemKey}" }
+                                    key = { "grid_movie_${it.item.itemKey}" },
+                                    contentType = { "movie_poster" }
                                 ) { movie ->
                                     MoviePosterCard(
                                         movie = movie,
@@ -515,7 +543,11 @@ fun HomeScreen(
                                         onClick = {
                                             selectedDetailsEntryKey = entryKey(movie)
                                         },
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .animateItem(
+                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                            )
                                     )
                                 }
                             }
@@ -540,14 +572,19 @@ fun HomeScreen(
                             ) {
                                 items(
                                     items = groupedLibrary.seriesFolders,
-                                    key = { "grid_series_${it.seriesTitle}" }
+                                    key = { "grid_series_${it.seriesTitle}" },
+                                    contentType = { "series_poster" }
                                 ) { folder ->
                                     SeriesPosterCard(
                                         folder = folder,
                                         onClick = {
                                             selectedDetailsEntryKey = entryKey(folder)
                                         },
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .animateItem(
+                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                            )
                                     )
                                 }
                             }
@@ -572,7 +609,8 @@ fun HomeScreen(
                             ) {
                                 items(
                                     items = activeDownloadTasks,
-                                    key = { "grid_active_${it.first.itemKey}" }
+                                    key = { "grid_active_${it.first.itemKey}" },
+                                    contentType = { "active_poster" }
                                 ) { (item, task) ->
                                     val movie = MovieEntry(item, item.fileName.substringBeforeLast('.'))
                                     ActivePosterCard(
@@ -581,12 +619,17 @@ fun HomeScreen(
                                         onClick = {
                                             selectedDetailsEntryKey = entryKey(movie)
                                         },
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .animateItem(
+                                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                            )
                                     )
                                 }
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -657,6 +700,7 @@ private fun FeaturedHeroCard(
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(16f / 10f)
+            .bounceClick(targetScale = 0.98f)
             .clickable(onClick = onOpenDetails),
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.dp, CinemaHairline),
@@ -742,6 +786,7 @@ private fun FeaturedHeroCard(
                         modifier = Modifier
                             .weight(1f)
                             .height(40.dp)
+                            .bounceClick(targetScale = 0.96f)
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -779,6 +824,7 @@ private fun FeaturedHeroCard(
                         modifier = Modifier
                             .weight(1f)
                             .height(40.dp)
+                            .bounceClick(targetScale = 0.96f)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -836,6 +882,7 @@ private fun MoviePosterCard(
         modifier = modifier
             .width(108.dp)
             .aspectRatio(2f / 3f)
+            .bounceClick(targetScale = 0.96f)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, CinemaHairline),
@@ -933,6 +980,7 @@ private fun SeriesPosterCard(
         modifier = modifier
             .width(108.dp)
             .aspectRatio(2f / 3f)
+            .bounceClick(targetScale = 0.96f)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, CinemaHairline),
@@ -1024,27 +1072,15 @@ private fun ActivePosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cleanTitle = item.fileName.substringBeforeLast('.')
+    val cleanTitle = remember(item.fileName) { item.fileName.substringBeforeLast('.') }
     val palette = remember(cleanTitle) { posterPaletteForTitle(cleanTitle) }
     val artworkPath = remember(item) { MediaGroupingEngine.resolveArtworkPath(item) }
-    val speedMb = taskState.speedBytesPerSec / (1024.0 * 1024.0)
-    val eta = when (val st = taskState.status) {
-        is DownloadStatus.Paused -> "Paused"
-        is DownloadStatus.FloodWait -> {
-            val sec = ((st.resumeAtEpochMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(1L)
-            "Rate limited (${sec}s)"
-        }
-        else -> EtaFormatter.formatEta(
-            item.fileSize,
-            taskState.downloadedBytes,
-            taskState.speedBytesPerSec
-        )
-    }
 
     Card(
         modifier = modifier
             .width(108.dp)
             .aspectRatio(2f / 3f)
+            .bounceClick(targetScale = 0.96f)
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.45f)),
@@ -1068,38 +1104,12 @@ private fun ActivePosterCard(
                     )
             )
 
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = CinemaObsidian.copy(alpha = 0.82f),
-                border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.4f)),
+            ActivePosterSpeedBadge(
+                taskState = taskState,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Bolt,
-                        contentDescription = null,
-                        tint = CinemaCyan,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Text(
-                        text = if (taskState.status is DownloadStatus.Paused) {
-                            "Paused"
-                        } else {
-                            String.format(Locale.US, "%.1f MB/s", speedMb)
-                        },
-                        style = NyxTextStyles.TabularMono.copy(
-                            fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                            color = CinemaCyan
-                        )
-                    )
-                }
-            }
+            )
 
             Column(
                 modifier = Modifier
@@ -1116,25 +1126,92 @@ private fun ActivePosterCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = eta,
-                    style = NyxTextStyles.TabularMono.copy(
-                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
-                        color = CinemaTextMuted
-                    ),
-                    maxLines = 1
-                )
-                LinearProgressIndicator(
-                    progress = { taskState.progress },
-                    color = CinemaCyan,
-                    trackColor = CinemaHairline,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(50))
+                ActivePosterProgressFooter(
+                    totalBytes = item.fileSize,
+                    taskState = taskState
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ActivePosterSpeedBadge(
+    taskState: DownloadTaskState,
+    modifier: Modifier = Modifier
+) {
+    val speedMb = taskState.speedBytesPerSec / (1024.0 * 1024.0)
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = CinemaObsidian.copy(alpha = 0.82f),
+        border = BorderStroke(1.dp, CinemaCyan.copy(alpha = 0.4f)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Bolt,
+                contentDescription = null,
+                tint = CinemaCyan,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = if (taskState.status is DownloadStatus.Paused) {
+                    "Paused"
+                } else {
+                    String.format(Locale.US, "%.1f MB/s", speedMb)
+                },
+                style = NyxTextStyles.TabularMono.copy(
+                    fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                    color = CinemaCyan
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivePosterProgressFooter(
+    totalBytes: Long,
+    taskState: DownloadTaskState
+) {
+    val eta = when (val st = taskState.status) {
+        is DownloadStatus.Paused -> "Paused"
+        is DownloadStatus.FloodWait -> {
+            val sec = ((st.resumeAtEpochMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(1L)
+            "Rate limited (${sec}s)"
+        }
+        else -> EtaFormatter.formatEta(
+            totalBytes,
+            taskState.downloadedBytes,
+            taskState.speedBytesPerSec
+        )
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = eta,
+            style = NyxTextStyles.TabularMono.copy(
+                fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                color = CinemaTextMuted
+            ),
+            maxLines = 1
+        )
+        LinearProgressIndicator(
+            progress = { taskState.progress },
+            color = CinemaCyan,
+            trackColor = CinemaHairline,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(50))
+        )
     }
 }
 

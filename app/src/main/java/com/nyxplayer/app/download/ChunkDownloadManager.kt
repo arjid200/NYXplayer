@@ -9,6 +9,7 @@ import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.compose.runtime.Immutable
 import com.nyxplayer.app.storage.LocalLibraryManager
 import com.nyxplayer.app.storage.LocalMediaFile
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
@@ -43,6 +44,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.exp
 import kotlin.math.min
 
+@Immutable
 sealed interface DownloadStatus {
     data object Idle : DownloadStatus
     data class Queued(val position: Int) : DownloadStatus
@@ -53,6 +55,7 @@ sealed interface DownloadStatus {
     data class Error(val message: String) : DownloadStatus
 }
 
+@Immutable
 data class DownloadTaskState(
     val itemKey: String,
     val item: ForwardedMediaItem,

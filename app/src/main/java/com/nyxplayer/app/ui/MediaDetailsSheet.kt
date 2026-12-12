@@ -329,6 +329,7 @@ private fun MovieDetailsContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
+                .bounceClick()
         ) {
             Icon(
                 imageVector = Icons.Default.PlayArrow,
@@ -972,7 +973,8 @@ private fun SeasonPillCard(
         onClick = onClick,
         shape = RoundedCornerShape(12.dp),
         color = containerColor,
-        border = BorderStroke(borderWidth, borderBrush)
+        border = BorderStroke(borderWidth, borderBrush),
+        modifier = Modifier.bounceClick(targetScale = 0.95f)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

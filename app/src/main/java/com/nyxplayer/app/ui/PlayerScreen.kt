@@ -1253,7 +1253,9 @@ private fun TransportCluster(
             shape = CircleShape,
             color = GlassPillBg.copy(alpha = 0.75f),
             border = BorderStroke(1.dp, GlassBorder),
-            modifier = Modifier.size(44.dp)
+            modifier = Modifier
+                .size(44.dp)
+                .bounceClick(targetScale = 0.92f)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -1272,6 +1274,7 @@ private fun TransportCluster(
             border = BorderStroke(1.5.dp, ElectricCyan.copy(alpha = 0.65f)),
             modifier = Modifier
                 .size(64.dp)
+                .bounceClick(targetScale = 0.92f)
                 .shadow(20.dp, CircleShape, ambientColor = ElectricCyan)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -1289,7 +1292,9 @@ private fun TransportCluster(
             shape = CircleShape,
             color = GlassPillBg.copy(alpha = 0.75f),
             border = BorderStroke(1.dp, GlassBorder),
-            modifier = Modifier.size(44.dp)
+            modifier = Modifier
+                .size(44.dp)
+                .bounceClick(targetScale = 0.92f)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
