@@ -150,6 +150,7 @@ class ChunkDownloadManager private constructor(
         val currentTargetSize: AtomicLong,
         val metaFile: File,
         val earlyHeaderVerified: AtomicBoolean = AtomicBoolean(false),
+        val headerCheckInFlight: AtomicBoolean = AtomicBoolean(false),
         val completionSignal: CompletableDeferred<TdApi.File> = CompletableDeferred()
     )
 
@@ -243,23 +244,29 @@ class ChunkDownloadManager private constructor(
             (localInfo.isDownloadingCompleted ||
                 (localInfo.downloadOffset == 0L &&
                     localInfo.downloadedPrefixSize >= MediaSecurityValidator.HEADER_INSPECT_BYTES))
-        if (!entry.earlyHeaderVerified.get() && hasPrefixReady) {
+        if (!entry.earlyHeaderVerified.get() && hasPrefixReady &&
+            entry.headerCheckInFlight.compareAndSet(false, true)
+        ) {
             val candidate = File(localInfo.path)
-            when (val check = MediaSecurityValidator.verifyFileHeader(candidate)) {
-                is HeaderCheckResult.Valid -> entry.earlyHeaderVerified.set(true)
-                is HeaderCheckResult.PendingPrefixBytes -> Unit
-                is HeaderCheckResult.Blocked -> {
-                    tdlibManager?.let { mgr ->
-                        scope.launch {
-                            mgr.sendRequest(TdApi.CancelDownloadFile(file.id, false))
-                            mgr.sendRequest(TdApi.DeleteFile(file.id))
+            val fileId = file.id
+            scope.launch(Dispatchers.IO) {
+                try {
+                    when (val check = MediaSecurityValidator.verifyFileHeader(candidate)) {
+                        is HeaderCheckResult.Valid -> entry.earlyHeaderVerified.set(true)
+                        is HeaderCheckResult.PendingPrefixBytes -> Unit
+                        is HeaderCheckResult.Blocked -> {
+                            tdlibManager?.let { mgr ->
+                                mgr.sendRequest(TdApi.CancelDownloadFile(fileId, false))
+                                mgr.sendRequest(TdApi.DeleteFile(fileId))
+                            }
+                            entry.metaFile.delete()
+                            entry.completionSignal.completeExceptionally(
+                                IllegalStateException("Blocked Unsafe File: ${check.reason}")
+                            )
                         }
                     }
-                    entry.metaFile.delete()
-                    entry.completionSignal.completeExceptionally(
-                        IllegalStateException("Blocked Unsafe File: ${check.reason}")
-                    )
-                    return
+                } finally {
+                    entry.headerCheckInFlight.set(false)
                 }
             }
         }
@@ -315,6 +322,14 @@ class ChunkDownloadManager private constructor(
                 )
             }
             return
+        }
+
+        // Synchronously authorize this transfer before launching Dispatchers.IO
+        if (item.fileId > 0) {
+            activeDownloadFileIds[key] = item.fileId
+        }
+        if (item.uniqueFileId.isNotBlank()) {
+            activeDownloadUniqueIds[key] = item.uniqueFileId
         }
 
         val job = scope.launch {
@@ -840,7 +855,6 @@ class ChunkDownloadManager private constructor(
 
                     coroutineScope {
                         val tickerJob = launch {
-                            var lastUiEmitMs = System.currentTimeMillis()
                             while (isActive) {
                                 delay(TICKER_INTERVAL_MS)
                                 val now = System.currentTimeMillis()
@@ -862,17 +876,14 @@ class ChunkDownloadManager private constructor(
                                     lastMetaSavedBytes = bytes
                                 }
 
-                                if (now - lastUiEmitMs >= UI_EMIT_INTERVAL_MS) {
-                                    lastUiEmitMs = now
-                                    updateTask(key, initialItem) {
-                                        it.copy(
-                                            status = DownloadStatus.Downloading,
-                                            downloadedBytes = bytes,
-                                            totalBytes = if (target > 0L) target else it.totalBytes,
-                                            speedBytesPerSec = smoothedSpeed,
-                                            statusLabel = if (bytes == 0L) manager.connectionStateText.value else null
-                                        )
-                                    }
+                                updateTask(key, initialItem) {
+                                    it.copy(
+                                        status = DownloadStatus.Downloading,
+                                        downloadedBytes = bytes,
+                                        totalBytes = if (target > 0L) target else it.totalBytes,
+                                        speedBytesPerSec = smoothedSpeed,
+                                        statusLabel = if (bytes == 0L) manager.connectionStateText.value else null
+                                    )
                                 }
                             }
                         }
@@ -1396,9 +1407,9 @@ class ChunkDownloadManager private constructor(
         private const val TICKER_INTERVAL_MS = 1_000L
         private const val UI_EMIT_INTERVAL_MS = 1_000L
         private const val SPEED_WINDOW_MS = 12_000L
-        private const val SPEED_EMA_ALPHA = 0.12
+        private const val SPEED_EMA_ALPHA = 0.15
         private const val SPEED_DEADBAND_BYTES_PER_SEC = 157_286L // 0.15 MB/s deadband
-        private const val MIN_SPEED_ELAPSED_MS = 1_000L
+        private const val MIN_SPEED_ELAPSED_MS = 900L
         private const val MIN_SPEED_GROWTH_BYTES = 16_384L // 16 KB
         internal const val MAX_DISPLAY_SPEED_BYTES_PER_SEC = 150L * 1024L * 1024L // 150 MB/s cap
         private const val SPEED_SAMPLE_INTERVAL_MS = TICKER_INTERVAL_MS

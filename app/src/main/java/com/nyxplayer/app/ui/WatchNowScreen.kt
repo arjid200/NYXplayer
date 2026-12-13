@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import com.nyxplayer.app.download.ChunkDownloadManager
 import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
 import com.nyxplayer.app.download.EtaFormatter
@@ -167,11 +168,11 @@ fun WatchNowScreen(
                                         val remaining = entry.seasons
                                             .flatMap { it.episodes }
                                             .map { it.item }
-                                            .filter { catalogDownloads[it.itemKey]?.status !is DownloadStatus.Completed }
+                                            .filter { ChunkDownloadManager.lookupTaskState(catalogDownloads, it)?.status !is DownloadStatus.Completed }
                                         if (remaining.isNotEmpty()) onEnqueueBatch(remaining)
                                     }
                                     is MovieEntry -> {
-                                        val st = catalogDownloads[entry.item.itemKey]?.status
+                                        val st = ChunkDownloadManager.lookupTaskState(catalogDownloads, entry.item)?.status
                                         if (st is DownloadStatus.Downloading || st is DownloadStatus.Reconnecting || st is DownloadStatus.FloodWait) {
                                             onPauseDownload(entry.item.itemKey)
                                         } else if (st !is DownloadStatus.Completed) {
@@ -393,7 +394,7 @@ fun WatchNowScreen(
                                         tags.getOrNull(1)?.let { add(it) }
                                         add(formatFileSize(movie.item.fileSize))
                                     }.joinToString(" • ")
-                                    val progress = catalogDownloads[movie.item.itemKey]
+                                    val progress = ChunkDownloadManager.lookupTaskState(catalogDownloads, movie.item)
                                         ?.takeIf { it.status is DownloadStatus.Downloading || it.status is DownloadStatus.Paused }
                                         ?.progress
                                     val key = entryKey(movie)
@@ -404,7 +405,7 @@ fun WatchNowScreen(
                                         badgeText = badge,
                                         artworkPath = MediaGroupingEngine.resolveArtworkPath(movie.item),
                                         progressFraction = progress,
-                                        isSaved = catalogDownloads[movie.item.itemKey]?.status is DownloadStatus.Completed,
+                                        isSaved = ChunkDownloadManager.lookupTaskState(catalogDownloads, movie.item)?.status is DownloadStatus.Completed,
                                         isSelectionMode = isSelectionMode,
                                         isSelected = selected,
                                         onClick = {
@@ -703,20 +704,20 @@ private fun AppleTvHeroPager(
             val palette = remember(title) { posterPaletteForTitle(title) }
 
             val isSaved = when (entry) {
-                is MovieEntry -> downloads[entry.item.itemKey]?.status is DownloadStatus.Completed
+                is MovieEntry -> ChunkDownloadManager.lookupTaskState(downloads, entry.item)?.status is DownloadStatus.Completed
                 is SeriesFolder -> {
                     val eps = entry.seasons.flatMap { it.episodes }.map { it.item }
-                    eps.isNotEmpty() && eps.all { downloads[it.itemKey]?.status is DownloadStatus.Completed }
+                    eps.isNotEmpty() && eps.all { ChunkDownloadManager.lookupTaskState(downloads, it)?.status is DownloadStatus.Completed }
                 }
             }
             val isDownloading = when (entry) {
                 is MovieEntry -> {
-                    val st = downloads[entry.item.itemKey]?.status
+                    val st = ChunkDownloadManager.lookupTaskState(downloads, entry.item)?.status
                     st is DownloadStatus.Downloading || st is DownloadStatus.Reconnecting || st is DownloadStatus.FloodWait
                 }
                 is SeriesFolder -> {
                     entry.seasons.flatMap { it.episodes }.any {
-                        val st = downloads[it.item.itemKey]?.status
+                        val st = ChunkDownloadManager.lookupTaskState(downloads, it.item)?.status
                         st is DownloadStatus.Downloading || st is DownloadStatus.Reconnecting
                     }
                 }

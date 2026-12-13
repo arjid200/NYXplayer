@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nyxplayer.app.download.ChunkDownloadManager
 import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
 import com.nyxplayer.app.download.EtaFormatter
@@ -189,7 +190,7 @@ fun MoviesTabScreen(
                         subtitle = formatFileSize(movie.item.fileSize),
                         badgeText = tags.firstOrNull(),
                         artworkPath = MediaGroupingEngine.resolveArtworkPath(movie.item),
-                        isSaved = downloads[movie.item.itemKey]?.status is DownloadStatus.Completed,
+                        isSaved = ChunkDownloadManager.lookupTaskState(downloads, movie.item)?.status is DownloadStatus.Completed,
                         isSelectionMode = isSelectionMode,
                         isSelected = key in selectedEntryKeys,
                         onClick = {
@@ -936,7 +937,7 @@ fun SearchTabScreen(
                                 subtitle = formatFileSize(entry.item.fileSize),
                                 badgeText = EtaFormatter.extractTechnicalTags(entry.item.fileName).firstOrNull(),
                                 artworkPath = MediaGroupingEngine.resolveArtworkPath(entry.item),
-                                isSaved = downloads[entry.item.itemKey]?.status is DownloadStatus.Completed,
+                                isSaved = ChunkDownloadManager.lookupTaskState(downloads, entry.item)?.status is DownloadStatus.Completed,
                                 onClick = { onOpenDetail(entry, null) },
                                 modifier = Modifier.fillMaxWidth()
                             )
