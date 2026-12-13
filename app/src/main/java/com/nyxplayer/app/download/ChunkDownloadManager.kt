@@ -175,7 +175,10 @@ class ChunkDownloadManager private constructor(
     fun pause(itemKey: String) {
         activeJobs.remove(itemKey)?.cancel()
         val state = _downloads.value[itemKey] ?: return
-        if (state.status is DownloadStatus.Downloading || state.status is DownloadStatus.FloodWait) {
+        if (state.status is DownloadStatus.Downloading ||
+            state.status is DownloadStatus.FloodWait ||
+            state.status is DownloadStatus.Reconnecting
+        ) {
             writeMeta(
                 metaFileFor(itemKey),
                 DownloadMeta(
@@ -481,10 +484,17 @@ class ChunkDownloadManager private constructor(
         manager.acquireHighPerfDownloadLocks()
         try {
             manager.ensureReadyForDownload(timeoutMs = 10_000L)
-            val resolvedFid = manager.resolveActiveFileId(initialItem)
+            // Always cancel any stale handle and re-resolve a fresh fileId on start/resume
+            // so switching Wi-Fi <-> Mobile Data while paused binds cleanly to the new session.
+            if (initialItem.fileId > 0) {
+                manager.sendRequest(TdApi.CancelDownloadFile(initialItem.fileId, false))
+            }
+            val resolvedFid = manager.resolveActiveFileId(initialItem, forceRefresh = true)
             if (resolvedFid > 0) {
                 currentFileId.set(resolvedFid)
             }
+            var seenNetworkGeneration = manager.networkGenerationId
+            var lastNetworkSwitchAtMs = 0L
             var expectedSize = initialItem.fileSize
             var completedFile: TdApi.File? = null
             var earlyHeaderVerified = false
@@ -602,13 +612,29 @@ class ChunkDownloadManager private constructor(
                             delay(WATCHDOG_POLL_MS)
                             val now = System.currentTimeMillis()
                             if (now < globalFloodWaitUntilMs.get()) continue
-                            if (now - lastProgressAtMs.get() >= STALL_TIMEOUT_MS) {
+                            val currentGen = manager.networkGenerationId
+                            val networkChanged = currentGen != seenNetworkGeneration
+                            if (networkChanged) {
+                                seenNetworkGeneration = currentGen
+                                lastNetworkSwitchAtMs = now
+                            }
+                            val effectiveStallTimeout = if (lastNetworkSwitchAtMs > 0L &&
+                                (now - lastNetworkSwitchAtMs) < 30_000L
+                            ) {
+                                NETWORK_SWITCH_STALL_TIMEOUT_MS
+                            } else {
+                                STALL_TIMEOUT_MS
+                            }
+                            val stalled = (now - lastProgressAtMs.get()) >= effectiveStallTimeout
+                            val stuckConnecting = manager.isStuckConnectingAfterNetworkSwitch(now)
+                            if (networkChanged || stalled || stuckConnecting) {
                                 updateTask(key, initialItem) {
                                     it.copy(
                                         status = DownloadStatus.Reconnecting,
                                         speedBytesPerSec = 0L
                                     )
                                 }
+                                manager.resetSocketsForNetworkChange()
                                 val oldFid = currentFileId.get()
                                 manager.sendRequest(TdApi.CancelDownloadFile(oldFid, false))
                                 val refreshed = manager.resolveActiveFileId(initialItem, forceRefresh = true)
@@ -1174,7 +1200,8 @@ class ChunkDownloadManager private constructor(
         internal const val PARALLEL_CHUNKS = PIPELINE_CONCURRENCY
         internal const val CHUNK_SIZE_BYTES = PART_SIZE
         internal const val CHUNK_ALIGN_BYTES = 131_072L // 128 KB
-        private const val WATCHDOG_POLL_MS = 5_000L
+        private const val WATCHDOG_POLL_MS = 3_000L
+        private const val NETWORK_SWITCH_STALL_TIMEOUT_MS = 8_000L
         private const val STALL_TIMEOUT_MS = 15_000L
         private const val TICKER_INTERVAL_MS = 250L
         private const val SPEED_WINDOW_MS = 4_000L
