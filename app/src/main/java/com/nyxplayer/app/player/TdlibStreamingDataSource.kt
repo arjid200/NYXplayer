@@ -23,6 +23,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -139,6 +140,9 @@ class TdlibStreamingDataSource(
                     currentFileId = resolvedFid
                 }
             }
+            if (currentFileId > 0) {
+                activeStreamIds.add(currentFileId)
+            }
             triggerDownloadWithRefresh(dataSpec.position, STREAM_WINDOW_BYTES)
         }
         latestLocalFile = initialFile.local
@@ -198,7 +202,9 @@ class TdlibStreamingDataSource(
         ) {
             val refreshedId = tdlibManager.resolveActiveFileId(item, forceRefresh = true)
             if (refreshedId > 0) {
+                activeStreamIds.remove(currentFileId)
                 currentFileId = refreshedId
+                activeStreamIds.add(currentFileId)
                 val retry = tdlibManager.sendRequest(
                     TdApi.DownloadFile(currentFileId, STREAM_PRIORITY, offset, limit, false)
                 )
@@ -314,6 +320,9 @@ class TdlibStreamingDataSource(
         openedFilePath = null
         openedUri = null
 
+        if (currentFileId > 0) {
+            activeStreamIds.remove(currentFileId)
+        }
         if (opened) {
             opened = false
             transferEnded()
@@ -321,6 +330,10 @@ class TdlibStreamingDataSource(
     }
 
     companion object {
+        private val activeStreamIds = ConcurrentHashMap.newKeySet<Int>()
+
+        fun isStreamActive(fileId: Int): Boolean = fileId > 0 && fileId in activeStreamIds
+
         private const val STREAM_PRIORITY = 32
         private const val STREAM_WINDOW_BYTES = 1_048_576L
         private const val OPEN_POLL_MS = 50L

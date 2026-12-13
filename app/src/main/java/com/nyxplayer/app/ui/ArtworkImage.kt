@@ -20,7 +20,8 @@ fun ArtworkBackdrop(
     fallbackColors: List<Color>,
     contentDescription: String?,
     modifier: Modifier = Modifier,
-    verticalGradientFallback: Boolean = false
+    verticalGradientFallback: Boolean = false,
+    cacheKey: String? = null
 ) {
     val context = LocalContext.current
     val fallbackBrush = remember(fallbackColors, verticalGradientFallback) {
@@ -33,9 +34,14 @@ fun ArtworkBackdrop(
 
     Box(modifier = modifier.background(fallbackBrush)) {
         if (!artworkPath.isNullOrBlank()) {
-            val imageRequest = remember(artworkPath, context) {
+            val resolvedCacheKey = remember(artworkPath, cacheKey) {
+                if (!cacheKey.isNullOrBlank()) "${cacheKey}_${artworkPath}" else artworkPath
+            }
+            val imageRequest = remember(artworkPath, resolvedCacheKey, context) {
                 ImageRequest.Builder(context)
                     .data(File(artworkPath))
+                    .memoryCacheKey(resolvedCacheKey)
+                    .diskCacheKey(resolvedCacheKey)
                     .crossfade(150)
                     .size(400, 600)
                     .allowHardware(true)

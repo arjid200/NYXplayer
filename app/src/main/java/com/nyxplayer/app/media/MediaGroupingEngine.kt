@@ -300,9 +300,18 @@ object PosterPairingEngine {
             item.itemKey to (titleKey to seriesKey)
         }
 
+        val usedProximityPhotoIds = HashSet<Long>()
+        val proximityPhotoByTitleKey = HashMap<String, PosterPhoto>()
+
         val pairedOnce = mediaItems.map { item ->
             val (titleKey, _) = parsedTitles[item.itemKey] ?: ("" to null)
-            val matchedPhoto = findBestPhotoForItem(item, titleKey, readyPhotos)
+            val matchedPhoto = findBestPhotoForItem(
+                item = item,
+                normalizedItemTitle = titleKey,
+                readyPhotos = readyPhotos,
+                usedProximityPhotoIds = usedProximityPhotoIds,
+                proximityPhotoByTitleKey = proximityPhotoByTitleKey
+            )
             if (matchedPhoto != null && matchedPhoto.localPath != item.posterPath) {
                 item.copy(posterPath = matchedPhoto.localPath)
             } else {
@@ -331,10 +340,23 @@ object PosterPairingEngine {
         }
     }
 
+    private fun isTitleMatch(captionNorm: String, itemTitleNorm: String): Boolean {
+        if (captionNorm.isBlank() || itemTitleNorm.isBlank()) return false
+        if (captionNorm == itemTitleNorm) return true
+        val captionTokens = captionNorm.split(' ').filter { it.length >= 2 }.toSet()
+        val itemTokens = itemTitleNorm.split(' ').filter { it.length >= 2 }.toSet()
+        if (captionTokens.isEmpty() || itemTokens.isEmpty()) return false
+        val intersection = captionTokens.intersect(itemTokens).size
+        val minSize = minOf(captionTokens.size, itemTokens.size)
+        return intersection == minSize && (intersection >= 2 || captionNorm.length >= 5)
+    }
+
     private fun findBestPhotoForItem(
         item: ForwardedMediaItem,
         normalizedItemTitle: String,
-        readyPhotos: List<PosterPhoto>
+        readyPhotos: List<PosterPhoto>,
+        usedProximityPhotoIds: MutableSet<Long>,
+        proximityPhotoByTitleKey: MutableMap<String, PosterPhoto>
     ): PosterPhoto? {
         // 1. Exact mediaAlbumId match in same chat
         if (item.mediaAlbumId != 0L) {
@@ -347,22 +369,25 @@ object PosterPairingEngine {
         if (normalizedItemTitle.isNotBlank()) {
             readyPhotos.firstOrNull { photo ->
                 val captionNorm = MediaGroupingEngine.normalizeTitleForMatching(photo.caption)
-                captionNorm.isNotBlank() && (
-                    captionNorm == normalizedItemTitle ||
-                        (captionNorm.length >= 4 && normalizedItemTitle.contains(captionNorm)) ||
-                        (normalizedItemTitle.length >= 4 && captionNorm.contains(normalizedItemTitle))
-                    )
+                isTitleMatch(captionNorm, normalizedItemTitle)
             }?.let { return it }
         }
 
-        // 3. Proximity match: photo sent in same chat immediately before (or within 60s of) the video
+        // Reuse already-paired proximity photo for the same title/series only
+        if (normalizedItemTitle.isNotBlank()) {
+            proximityPhotoByTitleKey[normalizedItemTitle]?.let { return it }
+        }
+
+        // 3. Proximity match: ONLY uncaptioned photos not yet claimed by another title
         val sameChatCandidates = readyPhotos.filter { photo ->
             photo.chatId == item.chatId &&
+                photo.caption.isBlank() &&
+                photo.messageId !in usedProximityPhotoIds &&
                 kotlin.math.abs(item.receivedAtEpochSec - photo.receivedAtEpochSec) <= PROXIMITY_WINDOW_SEC
         }
         if (sameChatCandidates.isEmpty()) return null
 
-        return sameChatCandidates.minWithOrNull(
+        val chosen = sameChatCandidates.minWithOrNull(
             compareBy<PosterPhoto> { photo ->
                 val delta = item.receivedAtEpochSec - photo.receivedAtEpochSec
                 // Prefer photos sent immediately before or at the same second as the video
@@ -371,5 +396,12 @@ object PosterPairingEngine {
                 kotlin.math.abs(item.receivedAtEpochSec - photo.receivedAtEpochSec)
             }.thenByDescending { it.messageId }
         )
+        if (chosen != null) {
+            usedProximityPhotoIds.add(chosen.messageId)
+            if (normalizedItemTitle.isNotBlank()) {
+                proximityPhotoByTitleKey[normalizedItemTitle] = chosen
+            }
+        }
+        return chosen
     }
 }

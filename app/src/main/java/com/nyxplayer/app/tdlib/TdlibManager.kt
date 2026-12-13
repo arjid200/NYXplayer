@@ -96,6 +96,9 @@ class TdlibManager(context: Context) {
     val detectedSenderIds: SharedFlow<Long> = _detectedSenderIds.asSharedFlow()
 
     @Volatile
+    var isFileTransferAuthorized: ((fileId: Int, uniqueId: String?) -> Boolean)? = null
+
+    @Volatile
     private var client: Client? = null
 
     @Volatile
@@ -160,11 +163,12 @@ class TdlibManager(context: Context) {
                     appContext,
                     persisted
                 )
-                if (changed) {
-                    catalogCache.saveItems(validated)
+                val (dedupedPosters, postersCleaned) = CatalogCacheRepository.clearDuplicatedPosters(validated)
+                if (changed || postersCleaned) {
+                    catalogCache.saveItems(dedupedPosters)
                 }
                 _mediaItems.update { current ->
-                    mergeMediaItems(validated, current)
+                    mergeMediaItems(dedupedPosters, current)
                 }
             }
         }
@@ -584,6 +588,12 @@ class TdlibManager(context: Context) {
             is TdApi.UpdateFile -> {
                 _fileUpdates.tryEmit(obj.file)
                 val local = obj.file.local
+                if (local != null && local.isDownloadingActive &&
+                    obj.file.id !in requestedArtworkFileIds &&
+                    isFileTransferAuthorized?.invoke(obj.file.id, obj.file.remote?.uniqueId) == false
+                ) {
+                    client?.send(TdApi.CancelDownloadFile(obj.file.id, false)) { /* no-op */ }
+                }
                 if (local != null && local.isDownloadingCompleted && local.path.isNotBlank()) {
                     onArtworkFileCompleted(obj.file.id, local.path)
                 }

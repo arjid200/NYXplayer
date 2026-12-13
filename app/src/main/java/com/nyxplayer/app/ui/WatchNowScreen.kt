@@ -958,6 +958,7 @@ private fun AppleTvPortraitPosterCard(
                 artworkPath = artworkPath,
                 fallbackColors = palette,
                 contentDescription = title,
+                cacheKey = title,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -1113,6 +1114,7 @@ private fun ContinueWatchingCard(
                 artworkPath = artworkPath,
                 fallbackColors = palette,
                 contentDescription = title,
+                cacheKey = title,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -1207,6 +1209,7 @@ private fun ActiveDownloadLandscapeCard(
                 artworkPath = artworkPath,
                 fallbackColors = palette,
                 contentDescription = cleanTitle,
+                cacheKey = item.uniqueFileId.ifBlank { item.itemKey },
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -1359,6 +1362,7 @@ internal fun AppleTvLandscapeCard(
                 artworkPath = artworkPath,
                 fallbackColors = palette,
                 contentDescription = title,
+                cacheKey = title,
                 modifier = Modifier.fillMaxSize()
             )
             Box(

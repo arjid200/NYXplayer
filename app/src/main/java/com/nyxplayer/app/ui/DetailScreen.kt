@@ -770,6 +770,7 @@ private fun AppleTvDetailBackdrop(
             artworkPath = artworkPath,
             fallbackColors = palette,
             contentDescription = title,
+            cacheKey = title,
             modifier = Modifier.fillMaxSize()
         )
         Box(
@@ -1017,6 +1018,7 @@ private fun AppleTvEpisodeRow(
                     artworkPath = MediaGroupingEngine.resolveArtworkPath(item),
                     fallbackColors = palette,
                     contentDescription = episode.episodeTitle,
+                    cacheKey = item.uniqueFileId.ifBlank { item.itemKey },
                     modifier = Modifier.fillMaxSize()
                 )
                 Box(

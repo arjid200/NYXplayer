@@ -485,6 +485,7 @@ fun LibraryTabScreen(
                                             artworkPath = local.extractedFramePath,
                                             fallbackColors = posterPaletteForTitle(local.displayName),
                                             contentDescription = local.displayName,
+                                            cacheKey = local.mediaStoreUri.toString(),
                                             modifier = Modifier.fillMaxSize()
                                         )
                                         Icon(
@@ -734,6 +735,7 @@ fun LibraryTabScreen(
                                             artworkPath = artwork,
                                             fallbackColors = posterPaletteForTitle(title),
                                             contentDescription = title,
+                                            cacheKey = title,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -977,6 +979,7 @@ private fun FeaturedTabBanner(
             artworkPath = artworkPath,
             fallbackColors = posterPaletteForTitle(title),
             contentDescription = title,
+            cacheKey = artworkPath ?: title,
             modifier = Modifier.fillMaxSize()
         )
         Box(

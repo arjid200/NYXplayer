@@ -123,7 +123,15 @@ class ChunkDownloadManager private constructor(
     val downloads: StateFlow<Map<String, DownloadTaskState>> = _downloads.asStateFlow()
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeDownloadFileIds = ConcurrentHashMap<String, Int>()
+    private val activeDownloadUniqueIds = ConcurrentHashMap<String, String>()
     private val batchQueue = ArrayDeque<ForwardedMediaItem>()
+
+    fun isFileDownloadActive(fileId: Int, uniqueFileId: String?): Boolean {
+        if (fileId > 0 && fileId in activeDownloadFileIds.values) return true
+        val uid = uniqueFileId?.trim().orEmpty()
+        return uid.isNotBlank() && uid in activeDownloadUniqueIds.values
+    }
     private val batchQueueMutex = Mutex()
     private var batchWorkerJob: Job? = null
     private val globalFloodWaitUntilMs = AtomicLong(0L)
@@ -175,7 +183,10 @@ class ChunkDownloadManager private constructor(
 
     fun pause(itemKey: String) {
         activeJobs.remove(itemKey)?.cancel()
+        val resolvedFid = activeDownloadFileIds.remove(itemKey)
+        activeDownloadUniqueIds.remove(itemKey)
         val state = _downloads.value[itemKey] ?: return
+        val fidToCancel = resolvedFid ?: state.item.fileId
         if (state.status is DownloadStatus.Downloading ||
             state.status is DownloadStatus.FloodWait ||
             state.status is DownloadStatus.Reconnecting
@@ -190,19 +201,27 @@ class ChunkDownloadManager private constructor(
                 )
             )
             tdlibManager?.let { manager ->
-                scope.launch {
-                    manager.sendRequest(TdApi.CancelDownloadFile(state.item.fileId, false))
+                if (fidToCancel > 0) {
+                    scope.launch {
+                        manager.sendRequest(TdApi.CancelDownloadFile(fidToCancel, false))
+                    }
                 }
             }
             _downloads.update { current ->
                 val existing = current[itemKey] ?: return@update current
-                current + (itemKey to existing.copy(status = DownloadStatus.Paused, speedBytesPerSec = 0L))
+                current + (itemKey to existing.copy(
+                    status = DownloadStatus.Paused,
+                    speedBytesPerSec = 0L,
+                    statusLabel = null
+                ))
             }
         }
     }
 
     fun cancelDownload(itemKey: String) {
         activeJobs.remove(itemKey)?.cancel()
+        val resolvedFid = activeDownloadFileIds.remove(itemKey)
+        activeDownloadUniqueIds.remove(itemKey)
         scope.launch {
             batchQueueMutex.withLock {
                 batchQueue.removeAll { it.itemKey == itemKey }
@@ -210,10 +229,14 @@ class ChunkDownloadManager private constructor(
             }
         }
         val state = _downloads.value[itemKey]
+        val fidToCancel = resolvedFid ?: state?.item?.fileId ?: 0
         if (state != null) {
             tdlibManager?.let { manager ->
-                scope.launch {
-                    manager.sendRequest(TdApi.CancelDownloadFile(state.item.fileId, false))
+                if (fidToCancel > 0) {
+                    scope.launch {
+                        manager.sendRequest(TdApi.CancelDownloadFile(fidToCancel, false))
+                        manager.sendRequest(TdApi.DeleteFile(fidToCancel))
+                    }
                 }
             }
             metaFileFor(itemKey).delete()
@@ -501,6 +524,11 @@ class ChunkDownloadManager private constructor(
                 ?.takeIf { it.isNotBlank() }
                 ?: initialItem.uniqueFileId
 
+            activeDownloadFileIds[key] = activeFid
+            if (itemUniqueId.isNotBlank()) {
+                activeDownloadUniqueIds[key] = itemUniqueId
+            }
+
             var expectedSize = initialItem.fileSize
             val currentDownloaded = AtomicLong(initialDownloaded)
             val currentTargetSize = AtomicLong(expectedSize)
@@ -525,6 +553,7 @@ class ChunkDownloadManager private constructor(
                     ) ?: manager.resolveActiveFileId(initialItem, forceRefresh = true)
                     if (refreshed > 0) {
                         currentFid = refreshed
+                        activeDownloadFileIds[key] = currentFid
                         triggerResult = manager.sendRequest(
                             TdApi.DownloadFile(currentFid, DOWNLOAD_PRIORITY, 0L, 0L, false)
                         )
@@ -723,6 +752,8 @@ class ChunkDownloadManager private constructor(
                 )
             }
         } finally {
+            activeDownloadFileIds.remove(key)
+            activeDownloadUniqueIds.remove(key)
             manager.releaseHighPerfDownloadLocks()
         }
     }
@@ -1124,9 +1155,9 @@ class ChunkDownloadManager private constructor(
         private const val WATCHDOG_POLL_MS = 3_000L
         private const val NETWORK_SWITCH_STALL_TIMEOUT_MS = 8_000L
         private const val STALL_TIMEOUT_MS = 15_000L
-        private const val TICKER_INTERVAL_MS = 250L
-        private const val SPEED_WINDOW_MS = 4_000L
-        private const val SPEED_EMA_ALPHA = 0.25
+        private const val TICKER_INTERVAL_MS = 500L
+        private const val SPEED_WINDOW_MS = 5_000L
+        private const val SPEED_EMA_ALPHA = 0.20
         private const val MIN_SPEED_ELAPSED_MS = 1_000L
         private const val MIN_SPEED_GROWTH_BYTES = 65_536L // 64 KB
         internal const val MAX_DISPLAY_SPEED_BYTES_PER_SEC = 150L * 1024L * 1024L // 150 MB/s cap

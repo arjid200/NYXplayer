@@ -1,8 +1,10 @@
 package com.nyxplayer.app.media
 
+import com.nyxplayer.app.data.CatalogCacheRepository
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PosterArtworkTest {
@@ -152,5 +154,59 @@ class PosterArtworkTest {
         val paired = PosterPairingEngine.pairPosters(listOf(videoNear, videoFar), listOf(photo))
         assertEquals("/cache/near_poster.jpg", paired[0].posterPath)
         assertNull(paired[1].posterPath)
+    }
+
+    @Test
+    fun pairPosters_neverSharesOneProximityPhotoAcrossDifferentMovies() {
+        val movie1 = sampleItem(
+            messageId = 40L,
+            fileName = "Inception.2010.1080p.mkv",
+            receivedAtEpochSec = 1_700_000_100
+        )
+        val movie2 = sampleItem(
+            messageId = 41L,
+            fileName = "Avatar.2009.1080p.mkv",
+            receivedAtEpochSec = 1_700_000_110
+        )
+        val photo = PosterPhoto(
+            chatId = 100L,
+            messageId = 39L,
+            mediaAlbumId = 0L,
+            receivedAtEpochSec = 1_700_000_095,
+            caption = "",
+            fileId = 701,
+            localPath = "/cache/inception_poster.jpg"
+        )
+
+        val paired = PosterPairingEngine.pairPosters(listOf(movie1, movie2), listOf(photo))
+        assertEquals("/cache/inception_poster.jpg", paired[0].posterPath)
+        assertNull("Unrelated second movie must not inherit first movie's poster", paired[1].posterPath)
+    }
+
+    @Test
+    fun clearDuplicatedPosters_clearsSharedPosterAcrossUnrelatedTitles() {
+        val movie1 = sampleItem(
+            messageId = 50L,
+            fileName = "Movie.One.2024.mkv",
+            receivedAtEpochSec = 100
+        ).copy(posterPath = "/cache/shared.jpg")
+        val movie2 = sampleItem(
+            messageId = 51L,
+            fileName = "Movie.Two.2024.mkv",
+            receivedAtEpochSec = 200
+        ).copy(posterPath = "/cache/shared.jpg")
+        val uniqueMovie = sampleItem(
+            messageId = 52L,
+            fileName = "Movie.Three.2024.mkv",
+            receivedAtEpochSec = 300
+        ).copy(posterPath = "/cache/unique.jpg")
+
+        val (cleaned, changed) = CatalogCacheRepository.clearDuplicatedPosters(
+            listOf(movie1, movie2, uniqueMovie)
+        )
+        assertTrue(changed)
+        assertNull(cleaned[0].posterPath)
+        assertNull(cleaned[1].posterPath)
+        assertEquals("/cache/unique.jpg", cleaned[2].posterPath)
     }
 }
