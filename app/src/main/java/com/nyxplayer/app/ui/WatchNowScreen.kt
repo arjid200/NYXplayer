@@ -1224,10 +1224,11 @@ private fun ActiveDownloadLandscapeCard(
                     .align(Alignment.TopStart)
                     .padding(8.dp)
             )
-            LinearProgressIndicator(
-                progress = { taskState.progress },
+            FluidDownloadProgressBar(
+                progress = taskState.progress,
                 color = AppleTvColors.TextPrimary,
                 trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.30f),
+                shape = RoundedCornerShape(0.dp),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()

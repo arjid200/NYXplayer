@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -477,6 +478,7 @@ class ChunkDownloadManager private constructor(
             )
         }
 
+        manager.acquireHighPerfDownloadLocks()
         try {
             val resolvedFid = manager.resolveActiveFileId(initialItem)
             if (resolvedFid > 0) {
@@ -489,9 +491,14 @@ class ChunkDownloadManager private constructor(
                 awaitGlobalFloodWaitIfNeeded(key, initialItem)
 
                 val fid = currentFileId.get()
-                val startOffset = currentOffset.get()
+                val startOffset = alignToWindow(currentOffset.get())
+                val initialTriggerLimit = if (initialItem.fileSize > 0L) {
+                    min(PART_SIZE, (initialItem.fileSize - startOffset).coerceAtLeast(1L))
+                } else {
+                    0L
+                }
                 val triggerResult = manager.sendRequest(
-                    TdApi.DownloadFile(fid, DOWNLOAD_PRIORITY, startOffset, 0L, false)
+                    TdApi.DownloadFile(fid, DOWNLOAD_PRIORITY, startOffset, initialTriggerLimit, false)
                 )
 
                 if (triggerResult.isFailure) {
@@ -537,14 +544,95 @@ class ChunkDownloadManager private constructor(
                     computeReportedDownloadedBytes(initialFile, initialItem.fileSize)
                 )
                 currentOffset.set(baselineBytes)
-                var emaSpeed = 0.0
-                var lastSampleBytes = baselineBytes
-                var lastSampleTimeMs = System.currentTimeMillis()
+                val dispatchedOffsets = ConcurrentHashMap.newKeySet<Long>().apply {
+                    if (initialTriggerLimit > 0L) add(startOffset)
+                }
+                val finalizedTriggered = AtomicBoolean(false)
+                val speedTracker = SlidingWindowSpeedTracker(
+                    windowMs = SPEED_WINDOW_MS,
+                    alpha = SPEED_EMA_ALPHA
+                )
+                speedTracker.recordSample(System.currentTimeMillis(), baselineBytes)
                 var lastMetaSavedBytes = baselineBytes
 
+                fun dispatchMissingPipelineWindows(prefixBytes: Long, activeFid: Int) {
+                    if (System.currentTimeMillis() < globalFloodWaitUntilMs.get()) return
+                    if (initialItem.fileSize <= 0L) return
+                    val alignedFloor = alignToWindow(prefixBytes)
+                    dispatchedOffsets.removeIf { it < alignedFloor }
+                    val toDispatch = buildPipelineWindows(
+                        verifiedPrefixBytes = prefixBytes,
+                        totalSize = initialItem.fileSize,
+                        dispatchedOffsets = dispatchedOffsets,
+                        concurrency = PIPELINE_CONCURRENCY
+                    )
+                    for ((window, priority) in toDispatch) {
+                        if (dispatchedOffsets.add(window.offset)) {
+                            scope.launch {
+                                val res = manager.sendRequest(
+                                    TdApi.DownloadFile(
+                                        activeFid,
+                                        priority,
+                                        window.offset,
+                                        window.limit,
+                                        false
+                                    )
+                                )
+                                res.exceptionOrNull()?.let { err ->
+                                    if (err is TdException && err.code == 429) {
+                                        val waitSec = parseFloodWaitSeconds(err.message) ?: 5L
+                                        dispatchedOffsets.remove(window.offset)
+                                        triggerGlobalFloodWait(waitSec)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (prefixBytes >= initialItem.fileSize && finalizedTriggered.compareAndSet(false, true)) {
+                        scope.launch {
+                            manager.sendRequest(
+                                TdApi.DownloadFile(activeFid, DOWNLOAD_PRIORITY, 0L, 0L, false)
+                            )
+                        }
+                    }
+                }
+
+                dispatchMissingPipelineWindows(baselineBytes, fid)
+
                 coroutineScope {
+                    val tickerJob = launch {
+                        while (isActive) {
+                            delay(TICKER_INTERVAL_MS)
+                            val now = System.currentTimeMillis()
+                            if (now < globalFloodWaitUntilMs.get()) continue
+                            val verifiedBytes = currentOffset.get()
+                            val smoothedSpeed = speedTracker.recordSample(now, verifiedBytes)
+
+                            if (verifiedBytes - lastMetaSavedBytes >= META_CHECKPOINT_INTERVAL_BYTES) {
+                                writeMeta(
+                                    metaFile,
+                                    DownloadMeta(
+                                        fileSize = initialItem.fileSize,
+                                        fileName = initialItem.fileName,
+                                        mimeType = initialItem.mimeType,
+                                        downloadedBytes = verifiedBytes
+                                    )
+                                )
+                                lastMetaSavedBytes = verifiedBytes
+                            }
+
+                            updateTask(key, initialItem) {
+                                it.copy(
+                                    status = DownloadStatus.Downloading,
+                                    downloadedBytes = verifiedBytes,
+                                    speedBytesPerSec = smoothedSpeed
+                                )
+                            }
+                        }
+                    }
+
                     val watchdogJob = launch {
-                        while (true) {
+                        while (isActive) {
                             delay(WATCHDOG_POLL_MS)
                             val now = System.currentTimeMillis()
                             if (now < globalFloodWaitUntilMs.get()) continue
@@ -561,16 +649,17 @@ class ChunkDownloadManager private constructor(
                                 if (refreshed > 0) {
                                     currentFileId.set(refreshed)
                                 }
+                                dispatchedOffsets.clear()
+                                finalizedTriggered.set(false)
+                                val activeFid = currentFileId.get()
                                 val resumePrefix = currentOffset.get()
-                                manager.sendRequest(
-                                    TdApi.DownloadFile(
-                                        currentFileId.get(),
-                                        DOWNLOAD_PRIORITY,
-                                        resumePrefix,
-                                        0L,
-                                        false
+                                if (initialItem.fileSize > 0L) {
+                                    dispatchMissingPipelineWindows(resumePrefix, activeFid)
+                                } else {
+                                    manager.sendRequest(
+                                        TdApi.DownloadFile(activeFid, DOWNLOAD_PRIORITY, resumePrefix, 0L, false)
                                     )
-                                )
+                                }
                                 lastProgressAtMs.set(System.currentTimeMillis())
                             }
                         }
@@ -585,6 +674,7 @@ class ChunkDownloadManager private constructor(
                                 if (downloaded > prev) {
                                     currentOffset.set(downloaded)
                                     lastProgressAtMs.set(System.currentTimeMillis())
+                                    dispatchMissingPipelineWindows(downloaded, file.id)
                                 }
 
                                 val localInfo = file.local
@@ -593,7 +683,7 @@ class ChunkDownloadManager private constructor(
                                     (localInfo.isDownloadingCompleted ||
                                         (localInfo.downloadOffset == 0L &&
                                             localInfo.downloadedPrefixSize >= MediaSecurityValidator.HEADER_INSPECT_BYTES))
-                                if (!earlyHeaderVerified && hasPrefixReady && localInfo != null) {
+                                if (!earlyHeaderVerified && hasPrefixReady) {
                                     val candidate = File(localInfo.path)
                                     when (val check = MediaSecurityValidator.verifyFileHeader(candidate)) {
                                         is HeaderCheckResult.Valid -> earlyHeaderVerified = true
@@ -607,44 +697,11 @@ class ChunkDownloadManager private constructor(
                                     }
                                 }
 
-                                val now = System.currentTimeMillis()
-                                val dtMs = now - lastSampleTimeMs
-                                if (dtMs >= SPEED_SAMPLE_INTERVAL_MS) {
-                                    val deltaBytes = (downloaded - lastSampleBytes).coerceAtLeast(0L)
-                                    emaSpeed = computeRampedDisplaySpeed(
-                                        previousDisplayBytesPerSec = emaSpeed,
-                                        deltaBytes = deltaBytes,
-                                        elapsedMs = dtMs
-                                    )
-                                    lastSampleBytes = downloaded
-                                    lastSampleTimeMs = now
-
-                                    if (downloaded - lastMetaSavedBytes >= META_CHECKPOINT_INTERVAL_BYTES) {
-                                        writeMeta(
-                                            metaFile,
-                                            DownloadMeta(
-                                                fileSize = initialItem.fileSize,
-                                                fileName = initialItem.fileName,
-                                                mimeType = initialItem.mimeType,
-                                                downloadedBytes = downloaded
-                                            )
-                                        )
-                                        lastMetaSavedBytes = downloaded
-                                    }
-
-                                    updateTask(key, initialItem) {
-                                        it.copy(
-                                            status = DownloadStatus.Downloading,
-                                            downloadedBytes = downloaded,
-                                            speedBytesPerSec = emaSpeed.toLong()
-                                        )
-                                    }
-                                }
-
                                 isFileVerifiedCompleted(file, initialItem.fileSize)
                             }
                             .first()
                     } finally {
+                        tickerJob.cancel()
                         watchdogJob.cancel()
                     }
                 }
@@ -707,6 +764,8 @@ class ChunkDownloadManager private constructor(
                     speedBytesPerSec = 0L
                 )
             }
+        } finally {
+            manager.releaseHighPerfDownloadLocks()
         }
     }
 
@@ -986,6 +1045,35 @@ class ChunkDownloadManager private constructor(
         val limit: Long
     )
 
+    internal class SlidingWindowSpeedTracker(
+        private val windowMs: Long = SPEED_WINDOW_MS,
+        private val alpha: Double = SPEED_EMA_ALPHA
+    ) {
+        private val samples = ArrayDeque<Pair<Long, Long>>()
+        private var smoothedSpeedBytesPerSec: Double = 0.0
+
+        fun recordSample(timestampMs: Long, cumulativeVerifiedBytes: Long): Long {
+            samples.addLast(timestampMs to cumulativeVerifiedBytes)
+            while (samples.size > 2 && timestampMs - samples.first().first > windowMs) {
+                samples.removeFirst()
+            }
+            if (samples.size < 2) {
+                return 0L
+            }
+            val oldest = samples.first()
+            val newest = samples.last()
+            val dtMs = (newest.first - oldest.first).coerceAtLeast(1L)
+            val deltaBytes = (newest.second - oldest.second).coerceAtLeast(0L)
+            val windowRate = (deltaBytes.toDouble() * 1000.0) / dtMs.toDouble()
+            smoothedSpeedBytesPerSec = if (smoothedSpeedBytesPerSec <= 0.0) {
+                windowRate
+            } else {
+                alpha * windowRate + (1.0 - alpha) * smoothedSpeedBytesPerSec
+            }
+            return smoothedSpeedBytesPerSec.toLong().coerceAtLeast(0L)
+        }
+    }
+
     companion object {
         internal fun isFileVerifiedCompleted(
             isDownloadingCompleted: Boolean,
@@ -1036,17 +1124,43 @@ class ChunkDownloadManager private constructor(
         }
 
         private const val DOWNLOAD_PRIORITY = 32
-        internal const val WINDOW_SIZE = 524_288L // 512 KB (Telegram native MTProto part size)
-        internal const val MAX_PARALLEL_WINDOWS = 4
-        internal const val PARALLEL_CHUNKS = MAX_PARALLEL_WINDOWS
-        internal const val CHUNK_SIZE_BYTES = WINDOW_SIZE
+        internal const val PART_SIZE = 524_288L // 512 KB (Telegram native MTProto part size)
+        internal const val PIPELINE_CONCURRENCY = 4
+        internal val PIPELINE_PRIORITIES = intArrayOf(32, 31, 30, 29)
+        internal const val WINDOW_SIZE = PART_SIZE
+        internal const val MAX_PARALLEL_WINDOWS = PIPELINE_CONCURRENCY
+        internal const val PARALLEL_CHUNKS = PIPELINE_CONCURRENCY
+        internal const val CHUNK_SIZE_BYTES = PART_SIZE
         internal const val CHUNK_ALIGN_BYTES = 131_072L // 128 KB
         private const val WATCHDOG_POLL_MS = 5_000L
         private const val STALL_TIMEOUT_MS = 15_000L
-        private const val SPEED_SAMPLE_INTERVAL_MS = 350L
+        private const val TICKER_INTERVAL_MS = 250L
+        private const val SPEED_WINDOW_MS = 4_000L
+        private const val SPEED_EMA_ALPHA = 0.25
+        private const val SPEED_SAMPLE_INTERVAL_MS = TICKER_INTERVAL_MS
         private const val EMA_WINDOW_SECONDS = 3.0
         private const val EMA_ALPHA = 0.3
         private const val META_CHECKPOINT_INTERVAL_BYTES = 2L * 1024L * 1024L
+
+        internal fun buildPipelineWindows(
+            verifiedPrefixBytes: Long,
+            totalSize: Long,
+            dispatchedOffsets: Set<Long>,
+            concurrency: Int = PIPELINE_CONCURRENCY
+        ): List<Pair<ChunkWindow, Int>> {
+            if (totalSize <= 0L || verifiedPrefixBytes >= totalSize) return emptyList()
+            val baseOffset = alignToWindow(verifiedPrefixBytes)
+            val result = ArrayList<Pair<ChunkWindow, Int>>(concurrency)
+            for (slot in 0 until concurrency) {
+                val offset = baseOffset + slot * PART_SIZE
+                if (offset >= totalSize) break
+                if (offset in dispatchedOffsets) continue
+                val limit = min(PART_SIZE, totalSize - offset)
+                val priority = PIPELINE_PRIORITIES.getOrElse(slot) { 29 }
+                result.add(ChunkWindow(offset = offset, limit = limit) to priority)
+            }
+            return result
+        }
 
         internal fun alignToWindow(offset: Long): Long {
             if (offset <= 0L) return 0L

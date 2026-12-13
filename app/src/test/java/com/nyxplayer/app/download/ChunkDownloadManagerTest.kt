@@ -256,4 +256,41 @@ class ChunkDownloadManagerTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `buildPipelineWindows dispatches 4 contiguous 512KB lookahead windows with descending priority`() {
+        val part = ChunkDownloadManager.PART_SIZE
+        val totalSize = part * 6L + 123_456L
+        val windows = ChunkDownloadManager.buildPipelineWindows(
+            verifiedPrefixBytes = part + 10_000L,
+            totalSize = totalSize,
+            dispatchedOffsets = setOf(part) // Window 1 already dispatched
+        )
+
+        assertEquals(3, windows.size)
+        assertEquals(part * 2L to 31, windows[0].first.offset to windows[0].second)
+        assertEquals(part * 3L to 30, windows[1].first.offset to windows[1].second)
+        assertEquals(part * 4L to 29, windows[2].first.offset to windows[2].second)
+        assertTrue(windows.all { it.first.limit == part })
+    }
+
+    @Test
+    fun `slidingWindowSpeedTracker smooths 4s rolling window speed with EMA`() {
+        val tracker = ChunkDownloadManager.SlidingWindowSpeedTracker(
+            windowMs = 4_000L,
+            alpha = 0.25
+        )
+        assertEquals(0L, tracker.recordSample(0L, 0L))
+
+        // Steady 4 MB/s (1 MB every 250 ms)
+        var lastSpeed = 0L
+        for (tick in 1..16) {
+            lastSpeed = tracker.recordSample(tick * 250L, tick * 1_000_000L)
+        }
+        assertEquals(4_000_000L, lastSpeed)
+
+        // Sudden 0-byte pause tick for 250ms shouldn't drop speed to 0 immediately
+        val afterBriefPause = tracker.recordSample(17 * 250L, 16_000_000L)
+        assertTrue("Expected rolling 4s window + EMA to resist sudden drop: $afterBriefPause", afterBriefPause > 3_500_000L)
+    }
 }

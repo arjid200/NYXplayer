@@ -898,14 +898,13 @@ private fun AppleTvDownloadActionPill(
                             )
                         }
                     }
-                    LinearProgressIndicator(
-                        progress = { taskState?.progress ?: 0f },
+                    FluidDownloadProgressBar(
+                        progress = taskState?.progress ?: 0f,
                         color = AppleTvColors.TextPrimary,
                         trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.25f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(3.dp)
-                            .clip(RoundedCornerShape(50))
                     )
                 }
             }
@@ -1109,14 +1108,13 @@ private fun AppleTvEpisodeRow(
         }
 
         if (status is DownloadStatus.Downloading || status is DownloadStatus.Paused || status is DownloadStatus.Reconnecting) {
-            LinearProgressIndicator(
-                progress = { taskState?.progress ?: 0f },
+            FluidDownloadProgressBar(
+                progress = taskState?.progress ?: 0f,
                 color = AppleTvColors.TextPrimary,
                 trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.25f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.5.dp)
-                    .clip(RoundedCornerShape(50))
             )
         }
 

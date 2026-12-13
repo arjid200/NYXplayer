@@ -632,14 +632,13 @@ fun LibraryTabScreen(
                                             }
                                         }
                                     }
-                                    LinearProgressIndicator(
-                                        progress = { task.progress },
+                                    FluidDownloadProgressBar(
+                                        progress = task.progress,
                                         color = AppleTvColors.TextPrimary,
                                         trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.25f),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(3.dp)
-                                            .clip(RoundedCornerShape(50))
                                     )
                                     val pctText = String.format(java.util.Locale.US, "%.1f%%", task.progress * 100f)
                                     val bytesText = "${formatFileSize(task.downloadedBytes)} / ${formatFileSize(item.fileSize)}"

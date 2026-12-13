@@ -4,8 +4,11 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.compose.runtime.Immutable
+import java.util.concurrent.atomic.AtomicInteger
 import com.nyxplayer.app.BuildConfig
 import com.nyxplayer.app.data.CatalogCacheRepository
 import com.nyxplayer.app.data.UserCredentials
@@ -108,6 +111,21 @@ class TdlibManager(context: Context) {
     private val connectivityManager: ConnectivityManager? =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
+    private val downloadLockCount = AtomicInteger(0)
+    private val wifiLock: WifiManager.WifiLock? by lazy {
+        val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        @Suppress("DEPRECATION")
+        wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "NyxPlayer:DownloadWifiLock")?.apply {
+            setReferenceCounted(false)
+        }
+    }
+    private val wakeLock: PowerManager.WakeLock? by lazy {
+        val pm = appContext.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NyxPlayer:DownloadWakeLock")?.apply {
+            setReferenceCounted(false)
+        }
+    }
+
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             sendCurrentNetworkType()
@@ -165,6 +183,40 @@ class TdlibManager(context: Context) {
     private fun sendNetworkType(networkType: TdApi.NetworkType) {
         val activeClient = client ?: return
         activeClient.send(TdApi.SetNetworkType(networkType)) { /* no-op */ }
+    }
+
+    fun acquireHighPerfDownloadLocks() {
+        if (downloadLockCount.getAndIncrement() == 0) {
+            runCatching {
+                if (wifiLock?.isHeld == false) {
+                    wifiLock?.acquire()
+                }
+            }
+            runCatching {
+                if (wakeLock?.isHeld == false) {
+                    // 4-hour safety timeout per active session; released deterministically in finally
+                    wakeLock?.acquire(4L * 60L * 60L * 1000L)
+                }
+            }
+        }
+    }
+
+    fun releaseHighPerfDownloadLocks() {
+        val remaining = downloadLockCount.updateAndGet { current ->
+            if (current > 0) current - 1 else 0
+        }
+        if (remaining == 0) {
+            runCatching {
+                if (wifiLock?.isHeld == true) {
+                    wifiLock?.release()
+                }
+            }
+            runCatching {
+                if (wakeLock?.isHeld == true) {
+                    wakeLock?.release()
+                }
+            }
+        }
     }
 
     private fun resolveCapabilitiesToTdNetworkType(
