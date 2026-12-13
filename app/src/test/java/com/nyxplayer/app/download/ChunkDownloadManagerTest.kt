@@ -276,34 +276,34 @@ class ChunkDownloadManagerTest {
     }
 
     @Test
-    fun `slidingWindowSpeedTracker smooths 3s rolling window speed with EMA`() {
+    fun `slidingWindowSpeedTracker smooths 12s rolling window with session blend and deadband`() {
         val tracker = ChunkDownloadManager.SlidingWindowSpeedTracker(
-            windowMs = 3_000L,
-            alpha = 0.25
+            windowMs = 12_000L,
+            alpha = 0.12
         )
         assertEquals(0L, tracker.recordSample(0L, 0L))
 
-        // Steady 4 MB/s (2 MB every 500 ms over 3s)
+        // Steady 4 MB/s at 1 Hz (4 MB every 1,000 ms for 12 seconds)
         var lastSpeed = 0L
-        for (tick in 1..6) {
-            lastSpeed = tracker.recordSample(tick * 500L, tick * 2_000_000L)
+        for (tick in 1..12) {
+            lastSpeed = tracker.recordSample(tick * 1_000L, tick * 4_000_000L)
         }
         assertEquals(4_000_000L, lastSpeed)
 
-        // Sudden 0-byte pause tick for 500ms shouldn't drop speed to 0
-        val afterBriefPause = tracker.recordSample(7 * 500L, 12_000_000L)
-        assertTrue("Expected 3s window + 0.25 EMA to resist sudden drop: $afterBriefPause", afterBriefPause > 3_500_000L)
+        // Small wobble (< 0.15 MB/s change) must be held steady by deadband filter
+        val afterSmallWobble = tracker.recordSample(13_000L, 51_500_000L)
+        assertEquals(lastSpeed, afterSmallWobble)
     }
 
     @Test
-    fun `slidingWindowSpeedTracker enforces 500ms warmup and 150MBps ceiling`() {
+    fun `slidingWindowSpeedTracker enforces 1s warmup and 150MBps ceiling`() {
         val tracker = ChunkDownloadManager.SlidingWindowSpeedTracker()
         assertEquals(0L, tracker.recordSample(0L, 0L))
-        // Before 500 ms elapsed, speed must remain 0L even if bytes jump
-        assertEquals(0L, tracker.recordSample(250L, 500_000_000L))
+        // Before 1,000 ms elapsed, speed must remain 0L even if bytes jump
+        assertEquals(0L, tracker.recordSample(500L, 500_000_000L))
 
-        // After 500 ms elapsed with massive burst, speed is capped at 150 MB/s
-        val capped = tracker.recordSample(500L, 1_000_000_000L)
+        // After 1,000 ms elapsed with massive burst, speed is capped at 150 MB/s
+        val capped = tracker.recordSample(1_000L, 1_000_000_000L)
         assertEquals(ChunkDownloadManager.MAX_DISPLAY_SPEED_BYTES_PER_SEC, capped)
     }
 

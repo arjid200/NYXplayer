@@ -1239,10 +1239,12 @@ class ChunkDownloadManager private constructor(
 
     internal class SlidingWindowSpeedTracker(
         private val windowMs: Long = SPEED_WINDOW_MS,
-        private val alpha: Double = SPEED_EMA_ALPHA
+        private val alpha: Double = SPEED_EMA_ALPHA,
+        private val deadbandBytesPerSec: Long = SPEED_DEADBAND_BYTES_PER_SEC
     ) {
         private val samples = ArrayDeque<Pair<Long, Long>>()
         private var smoothedSpeedBytesPerSec: Double = 0.0
+        private var lastEmittedSpeedBytesPerSec: Long = 0L
         private var firstSampleTimeMs: Long? = null
         private var firstSampleBytes: Long = 0L
 
@@ -1263,16 +1265,25 @@ class ChunkDownloadManager private constructor(
             }
             val oldest = samples.first()
             val newest = samples.last()
-            val dtMs = (newest.first - oldest.first).coerceAtLeast(1L)
-            val deltaBytes = (newest.second - oldest.second).coerceAtLeast(0L)
-            val windowRate = ((deltaBytes.toDouble() * 1000.0) / dtMs.toDouble())
+            val dtSec = ((newest.first - oldest.first).coerceAtLeast(1L)) / 1000.0
+            val windowDeltaBytes = (newest.second - oldest.second).coerceAtLeast(0L)
+            val windowSpeed = windowDeltaBytes.toDouble() / dtSec
+            val sessionAvgSpeed = totalGrowthBytes.toDouble() / (totalElapsedMs.toDouble() / 1000.0)
+            val targetSpeed = ((windowSpeed * 0.75) + (sessionAvgSpeed * 0.25))
                 .coerceAtMost(MAX_DISPLAY_SPEED_BYTES_PER_SEC.toDouble())
             smoothedSpeedBytesPerSec = if (smoothedSpeedBytesPerSec <= 0.0) {
-                windowRate
+                targetSpeed
             } else {
-                alpha * windowRate + (1.0 - alpha) * smoothedSpeedBytesPerSec
+                ((1.0 - alpha) * smoothedSpeedBytesPerSec) + (alpha * targetSpeed)
             }
-            return smoothedSpeedBytesPerSec.toLong().coerceIn(0L, MAX_DISPLAY_SPEED_BYTES_PER_SEC)
+            val candidate = smoothedSpeedBytesPerSec.toLong().coerceIn(0L, MAX_DISPLAY_SPEED_BYTES_PER_SEC)
+            if (lastEmittedSpeedBytesPerSec > 0L &&
+                kotlin.math.abs(candidate - lastEmittedSpeedBytesPerSec) < deadbandBytesPerSec
+            ) {
+                return lastEmittedSpeedBytesPerSec
+            }
+            lastEmittedSpeedBytesPerSec = candidate
+            return candidate
         }
     }
 
@@ -1382,11 +1393,12 @@ class ChunkDownloadManager private constructor(
         private const val WATCHDOG_POLL_MS = 3_000L
         private const val NETWORK_SWITCH_STALL_TIMEOUT_MS = 8_000L
         private const val STALL_TIMEOUT_MS = 15_000L
-        private const val TICKER_INTERVAL_MS = 500L
-        private const val UI_EMIT_INTERVAL_MS = 500L
-        private const val SPEED_WINDOW_MS = 3_000L
-        private const val SPEED_EMA_ALPHA = 0.25
-        private const val MIN_SPEED_ELAPSED_MS = 500L
+        private const val TICKER_INTERVAL_MS = 1_000L
+        private const val UI_EMIT_INTERVAL_MS = 1_000L
+        private const val SPEED_WINDOW_MS = 12_000L
+        private const val SPEED_EMA_ALPHA = 0.12
+        private const val SPEED_DEADBAND_BYTES_PER_SEC = 157_286L // 0.15 MB/s deadband
+        private const val MIN_SPEED_ELAPSED_MS = 1_000L
         private const val MIN_SPEED_GROWTH_BYTES = 16_384L // 16 KB
         internal const val MAX_DISPLAY_SPEED_BYTES_PER_SEC = 150L * 1024L * 1024L // 150 MB/s cap
         private const val SPEED_SAMPLE_INTERVAL_MS = TICKER_INTERVAL_MS
