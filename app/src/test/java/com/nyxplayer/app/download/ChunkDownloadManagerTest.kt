@@ -276,23 +276,23 @@ class ChunkDownloadManagerTest {
     }
 
     @Test
-    fun `slidingWindowSpeedTracker smooths 4s rolling window speed with EMA`() {
+    fun `slidingWindowSpeedTracker smooths 10s rolling window speed with heavy EMA`() {
         val tracker = ChunkDownloadManager.SlidingWindowSpeedTracker(
-            windowMs = 4_000L,
-            alpha = 0.25
+            windowMs = 10_000L,
+            alpha = 0.15
         )
         assertEquals(0L, tracker.recordSample(0L, 0L))
 
-        // Steady 4 MB/s (1 MB every 250 ms)
+        // Steady 4 MB/s (2 MB every 500 ms over 10s)
         var lastSpeed = 0L
-        for (tick in 1..16) {
-            lastSpeed = tracker.recordSample(tick * 250L, tick * 1_000_000L)
+        for (tick in 1..20) {
+            lastSpeed = tracker.recordSample(tick * 500L, tick * 2_000_000L)
         }
         assertEquals(4_000_000L, lastSpeed)
 
-        // Sudden 0-byte pause tick for 250ms shouldn't drop speed to 0 immediately
-        val afterBriefPause = tracker.recordSample(17 * 250L, 16_000_000L)
-        assertTrue("Expected rolling 4s window + EMA to resist sudden drop: $afterBriefPause", afterBriefPause > 3_500_000L)
+        // Sudden 0-byte pause tick for 500ms shouldn't drop speed noticeably
+        val afterBriefPause = tracker.recordSample(21 * 500L, 40_000_000L)
+        assertTrue("Expected 10s window + 0.15 EMA to resist jitter: $afterBriefPause", afterBriefPause > 3_800_000L)
     }
 
     @Test

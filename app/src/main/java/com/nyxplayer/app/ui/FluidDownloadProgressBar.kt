@@ -1,6 +1,6 @@
 package com.nyxplayer.app.ui
 
-import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -33,8 +33,8 @@ fun FluidDownloadProgressBar(
     val animatedProgress by animateFloatAsState(
         targetValue = clampedTarget,
         animationSpec = tween(
-            durationMillis = 380,
-            easing = LinearOutSlowInEasing
+            durationMillis = 1000,
+            easing = LinearEasing
         ),
         label = "fluidDownloadProgress"
     )

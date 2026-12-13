@@ -651,6 +651,9 @@ class TdlibManager(context: Context) {
                 activeClient.send(
                     TdApi.SetOption("use_storage_optimizer", TdApi.OptionValueBoolean(false))
                 ) { /* no-op */ }
+                activeClient.send(
+                    TdApi.SetOption("disable_persistent_network_statistics", TdApi.OptionValueBoolean(true))
+                ) { /* no-op */ }
                 loadInitialChatHistory(credentials)
             }
 

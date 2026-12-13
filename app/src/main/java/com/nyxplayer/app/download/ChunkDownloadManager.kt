@@ -603,6 +603,7 @@ class ChunkDownloadManager private constructor(
 
                 coroutineScope {
                     val tickerJob = launch {
+                        var lastUiEmitMs = System.currentTimeMillis()
                         while (isActive) {
                             delay(TICKER_INTERVAL_MS)
                             val now = System.currentTimeMillis()
@@ -624,14 +625,17 @@ class ChunkDownloadManager private constructor(
                                 lastMetaSavedBytes = bytes
                             }
 
-                            updateTask(key, initialItem) {
-                                it.copy(
-                                    status = DownloadStatus.Downloading,
-                                    downloadedBytes = bytes,
-                                    totalBytes = if (target > 0L) target else it.totalBytes,
-                                    speedBytesPerSec = smoothedSpeed,
-                                    statusLabel = if (bytes == 0L) manager.connectionStateText.value else null
-                                )
+                            if (now - lastUiEmitMs >= UI_EMIT_INTERVAL_MS) {
+                                lastUiEmitMs = now
+                                updateTask(key, initialItem) {
+                                    it.copy(
+                                        status = DownloadStatus.Downloading,
+                                        downloadedBytes = bytes,
+                                        totalBytes = if (target > 0L) target else it.totalBytes,
+                                        speedBytesPerSec = smoothedSpeed,
+                                        statusLabel = if (bytes == 0L) manager.connectionStateText.value else null
+                                    )
+                                }
                             }
                         }
                     }
@@ -1156,8 +1160,9 @@ class ChunkDownloadManager private constructor(
         private const val NETWORK_SWITCH_STALL_TIMEOUT_MS = 8_000L
         private const val STALL_TIMEOUT_MS = 15_000L
         private const val TICKER_INTERVAL_MS = 500L
-        private const val SPEED_WINDOW_MS = 5_000L
-        private const val SPEED_EMA_ALPHA = 0.20
+        private const val UI_EMIT_INTERVAL_MS = 1_000L
+        private const val SPEED_WINDOW_MS = 10_000L
+        private const val SPEED_EMA_ALPHA = 0.15
         private const val MIN_SPEED_ELAPSED_MS = 1_000L
         private const val MIN_SPEED_GROWTH_BYTES = 65_536L // 64 KB
         internal const val MAX_DISPLAY_SPEED_BYTES_PER_SEC = 150L * 1024L * 1024L // 150 MB/s cap
