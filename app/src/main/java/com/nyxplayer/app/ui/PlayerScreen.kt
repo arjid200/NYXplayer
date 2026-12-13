@@ -433,6 +433,7 @@ fun PlayerScreen(
                     }
                 } else if (state == Player.STATE_ENDED) {
                     playbackPositionStore?.markCompleted(item, exoPlayer.duration)
+                    onNextEpisode?.invoke()
                 }
             }
 
@@ -581,7 +582,8 @@ fun PlayerScreen(
 
     val showNextEpisodePill = onNextEpisode != null &&
         durationMs > 0L &&
-        (durationMs - currentPositionMs) <= 25_000L
+        ((durationMs - currentPositionMs) <= 60_000L ||
+            (currentPositionMs.toFloat() / durationMs.toFloat()) >= 0.92f)
 
     Box(
         modifier = modifier

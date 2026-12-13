@@ -29,6 +29,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,6 +45,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nyxplayer.app.data.CredentialsLoadState
+import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.storage.FileOpResult
 import com.nyxplayer.app.storage.LocalMediaFile
 import com.nyxplayer.app.tdlib.ConnectionState
@@ -263,12 +265,45 @@ class MainActivity : ComponentActivity() {
                             when {
                                 activePlayerItem != null -> {
                                     BackHandler { activePlayerItemKey = null }
-                                    PlayerScreen(
-                                        item = activePlayerItem,
-                                        downloadTaskState = downloads[activePlayerItem.itemKey],
-                                        tdlibManager = app.tdlibManager,
-                                        onBack = { activePlayerItemKey = null }
-                                    )
+                                    val seriesEpisodes = remember(activePlayerItem.itemKey, mediaItems) {
+                                        MediaGroupingEngine.groupMedia(mediaItems).seriesFolders
+                                            .firstOrNull { folder ->
+                                                folder.seasons.any { season ->
+                                                    season.episodes.any { it.item.itemKey == activePlayerItem.itemKey }
+                                                }
+                                            }
+                                            ?.seasons
+                                            ?.flatMap { it.episodes }
+                                            ?.map { it.item }
+                                            .orEmpty()
+                                    }
+                                    val currentEpisodeIndex = seriesEpisodes.indexOfFirst {
+                                        it.itemKey == activePlayerItem.itemKey
+                                    }
+                                    val previousEpisode = if (currentEpisodeIndex > 0) {
+                                        seriesEpisodes[currentEpisodeIndex - 1]
+                                    } else {
+                                        null
+                                    }
+                                    val nextEpisode = if (currentEpisodeIndex >= 0 && currentEpisodeIndex < seriesEpisodes.lastIndex) {
+                                        seriesEpisodes[currentEpisodeIndex + 1]
+                                    } else {
+                                        null
+                                    }
+                                    key(activePlayerItem.itemKey) {
+                                        PlayerScreen(
+                                            item = activePlayerItem,
+                                            downloadTaskState = downloads[activePlayerItem.itemKey],
+                                            tdlibManager = app.tdlibManager,
+                                            onBack = { activePlayerItemKey = null },
+                                            onPreviousEpisode = previousEpisode?.let { prev ->
+                                                { activePlayerItemKey = prev.itemKey }
+                                            },
+                                            onNextEpisode = nextEpisode?.let { next ->
+                                                { activePlayerItemKey = next.itemKey }
+                                            }
+                                        )
+                                    }
                                 }
 
                                 activeLocalFile != null -> {

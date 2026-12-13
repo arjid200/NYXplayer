@@ -12,7 +12,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,11 +72,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
 import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
 import com.nyxplayer.app.download.EtaFormatter
@@ -507,128 +509,131 @@ private fun AppleTvWatchNowHeader(
                 )
 
                 // Apple TV Frosted-Glass Popover Menu
-                DropdownMenu(
-                    expanded = profileMenuExpanded,
-                    onDismissRequest = { profileMenuExpanded = false },
-                    containerColor = Color.Transparent,
-                    shadowElevation = 0.dp,
-                    tonalElevation = 0.dp
-                ) {
-                    Box(modifier = Modifier.width(228.dp)) {
+                if (profileMenuExpanded) {
+                    val density = LocalDensity.current
+                    val popupOffsetY = remember(density) { with(density) { 46.dp.roundToPx() } }
+                    Popup(
+                        alignment = Alignment.TopEnd,
+                        offset = IntOffset(0, popupOffsetY),
+                        onDismissRequest = { profileMenuExpanded = false }
+                    ) {
                         Box(
                             modifier = Modifier
-                                .matchParentSize()
-                                .liquidBackdropBlur(radiusPx = 36f)
-                                .liquidGlass(RoundedCornerShape(18.dp))
-                        )
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                        // Row 1: User Avatar + Bot/User Name + Green Active Dot
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .width(232.dp)
+                                .liquidGlass(
+                                    shape = RoundedCornerShape(18.dp),
+                                    tintAlpha = 0.62f
+                                )
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = null,
-                                    tint = AppleTvColors.TextPrimary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (allowedUserId > 0L) "NyxUser • ID Locked" else "NyxUser • Unlocked",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AppleTvColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = when (connectionState) {
-                                        is ConnectionState.Connected -> "Telegram Bot Active"
-                                        is ConnectionState.Connecting -> "Connecting..."
-                                        is ConnectionState.Error -> "Connection Error"
-                                        is ConnectionState.NoCredentials -> "Setup Required"
-                                    },
-                                    fontSize = 11.sp,
-                                    color = AppleTvColors.TextSecondary,
-                                    maxLines = 1
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                            )
-                        }
-
-                        HorizontalDivider(thickness = 1.dp, color = Color.White.copy(alpha = 0.10f))
-
-                        // Row 2: Bot & User ID Lock
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    profileMenuExpanded = false
-                                    onOpenBotSetup()
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                // Row 1: User Avatar + Bot/User Name + Green Active Dot
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Person,
+                                            contentDescription = null,
+                                            tint = AppleTvColors.TextPrimary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (allowedUserId > 0L) "NyxUser • ID Locked" else "NyxUser • Unlocked",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = AppleTvColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = when (connectionState) {
+                                                is ConnectionState.Connected -> "Telegram Bot Active"
+                                                is ConnectionState.Connecting -> "Connecting..."
+                                                is ConnectionState.Error -> "Connection Error"
+                                                is ConnectionState.NoCredentials -> "Setup Required"
+                                            },
+                                            fontSize = 11.sp,
+                                            color = AppleTvColors.TextSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                    )
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = null,
-                                tint = AppleTvColors.TextPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Bot & User ID Lock",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = AppleTvColors.TextPrimary
-                            )
-                        }
 
-                        HorizontalDivider(thickness = 1.dp, color = Color.White.copy(alpha = 0.10f))
+                                HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.12f))
 
-                        // Row 3: App & Storage Settings
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    profileMenuExpanded = false
-                                    onOpenSettings()
+                                // Row 2: Bot & User ID Lock
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            profileMenuExpanded = false
+                                            onOpenBotSetup()
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        tint = AppleTvColors.TextPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Bot & User ID Lock",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = AppleTvColors.TextPrimary
+                                    )
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = null,
-                                tint = AppleTvColors.TextPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "App & Storage Settings",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = AppleTvColors.TextPrimary
-                            )
+
+                                HorizontalDivider(thickness = 0.5.dp, color = Color.White.copy(alpha = 0.12f))
+
+                                // Row 3: App & Storage Settings
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            profileMenuExpanded = false
+                                            onOpenSettings()
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = null,
+                                        tint = AppleTvColors.TextPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "App & Storage Settings",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = AppleTvColors.TextPrimary
+                                    )
+                                }
+                            }
                         }
-                    }
                     }
                 }
             }

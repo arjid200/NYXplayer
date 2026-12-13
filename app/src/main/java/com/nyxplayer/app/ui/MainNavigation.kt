@@ -59,6 +59,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberModalBottomSheetState
 import com.nyxplayer.app.media.MovieEntry
+import com.nyxplayer.app.media.ParsedMediaKind
 import com.nyxplayer.app.media.SeriesFolder
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
@@ -304,6 +305,14 @@ fun MainNavigation(
                 null
             }
         }
+            .groupBy { (item, _) ->
+                when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
+                    is ParsedMediaKind.SeriesEpisode -> "series_${parsed.seriesTitle.lowercase(java.util.Locale.US)}"
+                    is ParsedMediaKind.Movie -> "movie_${PlaybackPositionStore.keyFor(item)}"
+                }
+            }
+            .values
+            .mapNotNull { group -> group.maxByOrNull { it.second.updatedAtMs } }
             .sortedByDescending { it.second.updatedAtMs }
             .take(12)
     }
