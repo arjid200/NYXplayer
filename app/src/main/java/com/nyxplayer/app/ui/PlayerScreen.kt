@@ -344,6 +344,12 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(exoPlayer, item.itemKey, localCompletedUri) {
+        currentPositionMs = 0L
+        durationMs = 0L
+        hasRetriedColdRef = false
+        activeExternalSubtitle = null
+        subtitleOffsetMs = 0L
+        subtitleStatusMsg = null
         if (localCompletedUri != null) {
             isPreparingStream = false
             resolvedStreamUri = localCompletedUri
@@ -411,6 +417,12 @@ fun PlayerScreen(
     }
 
     DisposableEffect(exoPlayer) {
+        onDispose {
+            exoPlayer.release()
+        }
+    }
+
+    DisposableEffect(exoPlayer, item.itemKey) {
         var hasRestoredPosition = false
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -466,12 +478,11 @@ fun PlayerScreen(
         onDispose {
             playbackPositionStore?.saveProgress(item, exoPlayer.currentPosition, exoPlayer.duration)
             exoPlayer.removeListener(listener)
-            exoPlayer.release()
         }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, exoPlayer) {
+    DisposableEffect(lifecycleOwner, exoPlayer, item.itemKey) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 playbackPositionStore?.saveProgress(item, exoPlayer.currentPosition, exoPlayer.duration)
@@ -514,7 +525,7 @@ fun PlayerScreen(
         exoPlayer.setPlaybackSpeed(if (isHold2xActive) 2.0f else playbackSpeed)
     }
 
-    LaunchedEffect(exoPlayer, isScrubbing) {
+    LaunchedEffect(exoPlayer, isScrubbing, item.itemKey) {
         var lastSaveMs = 0L
         while (true) {
             if (!isScrubbing) {

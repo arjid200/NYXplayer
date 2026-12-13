@@ -29,7 +29,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -290,20 +289,18 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         null
                                     }
-                                    key(activePlayerItem.itemKey) {
-                                        PlayerScreen(
-                                            item = activePlayerItem,
-                                            downloadTaskState = downloads[activePlayerItem.itemKey],
-                                            tdlibManager = app.tdlibManager,
-                                            onBack = { activePlayerItemKey = null },
-                                            onPreviousEpisode = previousEpisode?.let { prev ->
-                                                { activePlayerItemKey = prev.itemKey }
-                                            },
-                                            onNextEpisode = nextEpisode?.let { next ->
-                                                { activePlayerItemKey = next.itemKey }
-                                            }
-                                        )
-                                    }
+                                    PlayerScreen(
+                                        item = activePlayerItem,
+                                        downloadTaskState = downloads[activePlayerItem.itemKey],
+                                        tdlibManager = app.tdlibManager,
+                                        onBack = { activePlayerItemKey = null },
+                                        onPreviousEpisode = previousEpisode?.let { prev ->
+                                            { activePlayerItemKey = prev.itemKey }
+                                        },
+                                        onNextEpisode = nextEpisode?.let { next ->
+                                            { activePlayerItemKey = next.itemKey }
+                                        }
+                                    )
                                 }
 
                                 activeLocalFile != null -> {
