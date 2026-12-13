@@ -375,4 +375,22 @@ class ChunkDownloadManagerTest {
         assertEquals(null, cleaned[1].localSavedUri)
         assertEquals(null, cleaned[2].localSavedUri)
     }
+
+    @Test
+    fun `computeEffectiveDisplayBytes uses downloadedSize when prefix is 0 during range start`() {
+        assertEquals(
+            5_242_880L,
+            ChunkDownloadManager.computeEffectiveDisplayBytes(
+                downloadedPrefixSize = 0L,
+                downloadedSize = 5_242_880L
+            )
+        )
+        assertEquals(
+            10_485_760L,
+            ChunkDownloadManager.computeEffectiveDisplayBytes(
+                downloadedPrefixSize = 10_485_760L,
+                downloadedSize = 8_000_000L
+            )
+        )
+    }
 }

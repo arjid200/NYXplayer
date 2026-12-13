@@ -99,6 +99,12 @@ class TdlibManager(context: Context) {
     var isFileTransferAuthorized: ((fileId: Int, uniqueId: String?) -> Boolean)? = null
 
     @Volatile
+    var onFileUpdateListener: ((TdApi.File) -> Unit)? = null
+
+    fun isArtworkDownloadActive(fileId: Int): Boolean =
+        fileId > 0 && fileId in requestedArtworkFileIds
+
+    @Volatile
     private var client: Client? = null
 
     @Volatile
@@ -587,6 +593,7 @@ class TdlibManager(context: Context) {
 
             is TdApi.UpdateFile -> {
                 _fileUpdates.tryEmit(obj.file)
+                onFileUpdateListener?.invoke(obj.file)
                 val local = obj.file.local
                 if (local != null && local.isDownloadingActive &&
                     obj.file.id !in requestedArtworkFileIds &&

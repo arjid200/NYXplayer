@@ -78,6 +78,9 @@ class NyxApplication : Application() {
             chunkDownloadManager.isFileDownloadActive(fileId, uniqueId) ||
                 TdlibStreamingDataSource.isStreamActive(fileId)
         }
+        tdlibManager.onFileUpdateListener = { file ->
+            chunkDownloadManager.onFileUpdate(file)
+        }
         streamCacheManager = StreamCacheManager(
             context = this,
             tdlibManager = tdlibManager,
