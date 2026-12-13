@@ -80,6 +80,12 @@ class TdlibManager(context: Context) {
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.NoCredentials)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
+    private val _connectionStateText = MutableStateFlow("Connecting...")
+    val connectionStateText: StateFlow<String> = _connectionStateText.asStateFlow()
+
+    val isAuthorized: Boolean
+        get() = _connectionState.value is ConnectionState.Connected
+
     private val _mediaItems = MutableStateFlow<List<ForwardedMediaItem>>(emptyList())
     val mediaItems: StateFlow<List<ForwardedMediaItem>> = _mediaItems.asStateFlow()
 
@@ -113,13 +119,6 @@ class TdlibManager(context: Context) {
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     private val downloadLockCount = AtomicInteger(0)
-    private val _networkGenerationId = AtomicInteger(0)
-    val networkGenerationId: Int get() = _networkGenerationId.get()
-    private val lastNetworkChangeAtMs = java.util.concurrent.atomic.AtomicLong(0L)
-    @Volatile
-    private var lastTransportSignature: String? = null
-    @Volatile
-    private var isTransportConnecting: Boolean = false
     private val wifiLock: WifiManager.WifiLock? by lazy {
         val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         @Suppress("DEPRECATION")
@@ -136,18 +135,18 @@ class TdlibManager(context: Context) {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            handleNetworkInterfaceEvent(network = network, caps = null)
+            sendNetworkType(TdApi.NetworkTypeWiFi())
         }
 
         override fun onLost(network: Network) {
-            handleNetworkInterfaceEvent(network = null, caps = null)
+            sendCurrentNetworkType()
         }
 
         override fun onCapabilitiesChanged(
             network: Network,
             networkCapabilities: NetworkCapabilities
         ) {
-            handleNetworkInterfaceEvent(network = network, caps = networkCapabilities)
+            sendNetworkType(resolveCapabilitiesToTdNetworkType(networkCapabilities))
         }
     }
 
@@ -185,52 +184,6 @@ class TdlibManager(context: Context) {
         runCatching {
             connectivityManager?.registerDefaultNetworkCallback(networkCallback)
         }
-    }
-
-    private fun handleNetworkInterfaceEvent(network: Network?, caps: NetworkCapabilities?) {
-        val cm = connectivityManager
-        val resolvedCaps = caps ?: runCatching {
-            cm?.getNetworkCapabilities(network ?: cm.activeNetwork)
-        }.getOrNull()
-        val hasInternet = resolvedCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-        val transportTag = when {
-            !hasInternet -> "NONE"
-            resolvedCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
-            resolvedCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
-            resolvedCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELLULAR"
-            else -> "OTHER"
-        }
-        val netHandle = network?.toString() ?: cm?.activeNetwork?.toString().orEmpty()
-        val signature = "$transportTag:$netHandle"
-        val changed = lastTransportSignature != null && lastTransportSignature != signature
-        lastTransportSignature = signature
-
-        if (changed) {
-            _networkGenerationId.incrementAndGet()
-            lastNetworkChangeAtMs.set(System.currentTimeMillis())
-        }
-
-        if (hasInternet) {
-            resetSocketsForNetworkChange()
-        } else {
-            sendNetworkType(TdApi.NetworkTypeNone())
-        }
-    }
-
-    fun resetSocketsForNetworkChange() {
-        val activeClient = client ?: return
-        activeClient.send(TdApi.SetNetworkType(TdApi.NetworkTypeWiFi())) { /* no-op */ }
-        activeClient.send(TdApi.SetOption("prefer_ipv6", TdApi.OptionValueBoolean(false))) { /* no-op */ }
-        activeClient.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(false))) {
-            activeClient.send(TdApi.SetOption("online", TdApi.OptionValueBoolean(true))) {
-                activeClient.send(TdApi.GetCurrentState()) { /* no-op */ }
-            }
-        }
-    }
-
-    fun isStuckConnectingAfterNetworkSwitch(nowMs: Long = System.currentTimeMillis()): Boolean {
-        val changedAt = lastNetworkChangeAtMs.get()
-        return changedAt > 0L && isTransportConnecting && (nowMs - changedAt) >= 8_000L
     }
 
     private fun sendCurrentNetworkType() {
@@ -281,20 +234,11 @@ class TdlibManager(context: Context) {
     }
 
     suspend fun ensureReadyForDownload(timeoutMs: Long = 10_000L): Boolean {
-        val ready = if (_connectionState.value is ConnectionState.Connected) {
+        if (isAuthorized) return true
+        return withTimeoutOrNull(timeoutMs) {
+            _connectionState.first { it is ConnectionState.Connected }
             true
-        } else {
-            withTimeoutOrNull(timeoutMs) {
-                _connectionState.first { it is ConnectionState.Connected }
-                true
-            } ?: false
-        }
-        if (ready) {
-            sendNetworkType(TdApi.NetworkTypeWiFi())
-        } else {
-            sendCurrentNetworkType()
-        }
-        return ready
+        } ?: isAuthorized
     }
 
     private fun resolveCapabilitiesToTdNetworkType(
@@ -589,8 +533,12 @@ class TdlibManager(context: Context) {
             }
 
             is TdApi.UpdateConnectionState -> {
-                isTransportConnecting = obj.state is TdApi.ConnectionStateConnecting ||
-                    obj.state is TdApi.ConnectionStateWaitingForNetwork
+                _connectionStateText.value = when (obj.state) {
+                    is TdApi.ConnectionStateReady -> "Ready"
+                    is TdApi.ConnectionStateUpdating -> "Updating..."
+                    is TdApi.ConnectionStateWaitingForNetwork -> "Waiting for network..."
+                    else -> "Connecting..."
+                }
             }
 
             is TdApi.UpdateNewMessage -> {
@@ -689,15 +637,9 @@ class TdlibManager(context: Context) {
 
             is TdApi.AuthorizationStateReady -> {
                 _connectionState.value = ConnectionState.Connected
-                sendCurrentNetworkType()
+                sendNetworkType(TdApi.NetworkTypeWiFi())
                 activeClient.send(
                     TdApi.SetOption("use_storage_optimizer", TdApi.OptionValueBoolean(false))
-                ) { /* no-op */ }
-                activeClient.send(
-                    TdApi.SetOption("use_pfs", TdApi.OptionValueBoolean(true))
-                ) { /* no-op */ }
-                activeClient.send(
-                    TdApi.SetOption("prefer_ipv6", TdApi.OptionValueBoolean(false))
                 ) { /* no-op */ }
                 loadInitialChatHistory(credentials)
             }

@@ -861,10 +861,14 @@ private fun AppleTvDownloadActionPill(
             val pct = ((taskState?.progress ?: 0f) * 100f).toInt().coerceIn(0, 100)
             val speedMb = (taskState?.speedBytesPerSec ?: 0L) / (1024.0 * 1024.0)
             val label = when (status) {
-                is DownloadStatus.Reconnecting -> "$pct% • Reconnecting stream..."
+                is DownloadStatus.Reconnecting -> "$pct% • Reconnecting..."
                 is DownloadStatus.SavingToFolder -> "Saving to Folder..."
                 is DownloadStatus.FloodWait -> "Rate Limited"
-                else -> String.format(Locale.US, "%d%% • %.1f MB/s", pct, speedMb)
+                else -> if ((taskState?.downloadedBytes ?: 0L) == 0L && !taskState?.statusLabel.isNullOrBlank()) {
+                    taskState?.statusLabel ?: "Connecting..."
+                } else {
+                    String.format(Locale.US, "%d%% • %.1f MB/s", pct, speedMb)
+                }
             }
             Surface(
                 shape = RoundedCornerShape(14.dp),

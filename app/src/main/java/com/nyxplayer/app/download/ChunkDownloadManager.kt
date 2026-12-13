@@ -71,7 +71,8 @@ data class DownloadTaskState(
     val status: DownloadStatus = DownloadStatus.Idle,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = item.fileSize,
-    val speedBytesPerSec: Long = 0L
+    val speedBytesPerSec: Long = 0L,
+    val statusLabel: String? = null
 ) {
     val progress: Float
         get() = if (totalBytes > 0L) {
@@ -449,15 +450,13 @@ class ChunkDownloadManager private constructor(
         targetFileNameOverride: String?
     ) {
         val manager = requireNotNull(tdlibManager)
-        manager.sendRequest(
-            TdApi.SetOption("use_storage_optimizer", TdApi.OptionValueBoolean(false))
-        )
         val key = initialItem.itemKey
         if (!MediaSecurityValidator.isAllowedVideoMetadata(initialItem.fileName, initialItem.mimeType)) {
             updateTask(key, initialItem) {
                 it.copy(
                     status = DownloadStatus.Error("Blocked Unsafe File: Unsupported or dangerous file type"),
-                    speedBytesPerSec = 0L
+                    speedBytesPerSec = 0L,
+                    statusLabel = null
                 )
             }
             return
@@ -465,114 +464,113 @@ class ChunkDownloadManager private constructor(
 
         val metaFile = metaFileFor(key)
         val existingMeta = if (metaFile.exists()) readMeta(metaFile) else null
-
-        val currentFileId = AtomicInteger(initialItem.fileId)
-        val currentOffset = AtomicLong(
-            existingMeta?.downloadedBytes?.coerceIn(0L, initialItem.fileSize) ?: 0L
-        )
-        val lastProgressAtMs = AtomicLong(System.currentTimeMillis())
+        val initialDownloaded = existingMeta?.downloadedBytes?.coerceAtLeast(0L) ?: 0L
 
         updateTask(key, initialItem) {
             it.copy(
                 status = DownloadStatus.Downloading,
-                downloadedBytes = currentOffset.get(),
+                downloadedBytes = initialDownloaded,
                 totalBytes = initialItem.fileSize,
-                speedBytesPerSec = 0L
+                speedBytesPerSec = 0L,
+                statusLabel = if (initialDownloaded == 0L) manager.connectionStateText.value else null
             )
+        }
+
+        if (!manager.isAuthorized && !manager.ensureReadyForDownload(timeoutMs = 10_000L)) {
+            updateTask(key, initialItem) {
+                it.copy(
+                    status = DownloadStatus.Error("Bot not connected"),
+                    speedBytesPerSec = 0L,
+                    statusLabel = null
+                )
+            }
+            return
         }
 
         manager.acquireHighPerfDownloadLocks()
         try {
-            manager.ensureReadyForDownload(timeoutMs = 10_000L)
-            // Always cancel any stale handle and re-resolve a fresh fileId on start/resume
-            // so switching Wi-Fi <-> Mobile Data while paused binds cleanly to the new session.
-            if (initialItem.fileId > 0) {
-                manager.sendRequest(TdApi.CancelDownloadFile(initialItem.fileId, false))
+            val resolvedFid = manager.resolveActiveFileId(initialItem, forceRefresh = false)
+            val activeFid = if (resolvedFid > 0) resolvedFid else initialItem.fileId
+            if (activeFid <= 0) {
+                error("File reference unavailable")
             }
-            val resolvedFid = manager.resolveActiveFileId(initialItem, forceRefresh = true)
-            if (resolvedFid > 0) {
-                currentFileId.set(resolvedFid)
-            }
-            var seenNetworkGeneration = manager.networkGenerationId
-            var lastNetworkSwitchAtMs = 0L
+
+            val itemUniqueId = manager.mediaItems.value
+                .firstOrNull { it.itemKey == key }
+                ?.uniqueFileId
+                ?.takeIf { it.isNotBlank() }
+                ?: initialItem.uniqueFileId
+
             var expectedSize = initialItem.fileSize
-            var completedFile: TdApi.File? = null
+            val currentDownloaded = AtomicLong(initialDownloaded)
+            val currentTargetSize = AtomicLong(expectedSize)
             var earlyHeaderVerified = false
 
-            while (completedFile == null) {
-                awaitGlobalFloodWaitIfNeeded(key, initialItem)
+            awaitGlobalFloodWaitIfNeeded(key, initialItem)
 
-                val fid = currentFileId.get()
-                val startOffset = currentOffset.get().coerceAtLeast(0L)
-                val triggerResult = manager.sendRequest(
-                    TdApi.DownloadFile(fid, DOWNLOAD_PRIORITY, startOffset, 0L, false)
-                )
+            var triggerResult = manager.sendRequest(
+                TdApi.DownloadFile(activeFid, DOWNLOAD_PRIORITY, 0L, 0L, false)
+            )
+            var currentFid = activeFid
 
-                if (triggerResult.isFailure) {
-                    val throwable = triggerResult.exceptionOrNull()!!
-                    if (throwable is TdException) {
-                        when {
-                            throwable.code == 429 -> {
-                                val waitSec = parseFloodWaitSeconds(throwable.message) ?: 5L
-                                triggerGlobalFloodWait(waitSec)
-                                continue
-                            }
-                            throwable.code == 400 &&
-                                (throwable.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true) ||
-                                    throwable.message.contains("File not found", ignoreCase = true)) -> {
-                                val refreshed = manager.refreshFileReference(
-                                    initialItem.chatId,
-                                    initialItem.messageId
-                                ) ?: manager.resolveActiveFileId(initialItem, forceRefresh = true)
-                                if (refreshed > 0) {
-                                    currentFileId.set(refreshed)
-                                    continue
-                                }
-                            }
-                        }
-                        throw IllegalStateException("TDLib ${throwable.code}: ${throwable.message}")
+            if (triggerResult.isFailure) {
+                val throwable = triggerResult.exceptionOrNull()!!
+                if (throwable is TdException && throwable.code == 400 &&
+                    (throwable.message.contains("FILE_REFERENCE_EXPIRED", ignoreCase = true) ||
+                        throwable.message.contains("File not found", ignoreCase = true))
+                ) {
+                    val refreshed = manager.refreshFileReference(
+                        initialItem.chatId,
+                        initialItem.messageId
+                    ) ?: manager.resolveActiveFileId(initialItem, forceRefresh = true)
+                    if (refreshed > 0) {
+                        currentFid = refreshed
+                        triggerResult = manager.sendRequest(
+                            TdApi.DownloadFile(currentFid, DOWNLOAD_PRIORITY, 0L, 0L, false)
+                        )
                     }
-                    throw throwable
                 }
-                val initialFile = triggerResult.getOrThrow()
-                if (expectedSize <= 0L) {
-                    expectedSize = initialFile.size.takeIf { it > 0L }
-                        ?: initialFile.expectedSize.takeIf { it > 0L }
-                        ?: 0L
-                }
+            }
 
-                if (expectedSize > 0L && isFileVerifiedCompleted(initialFile, expectedSize)) {
-                    completedFile = initialFile
-                    break
-                } else if (initialFile.local?.isDownloadingCompleted == true) {
-                    val existingPrefix = computeContiguousPrefixBytes(initialFile, expectedSize)
-                    val localFile = initialFile.local?.path?.takeIf { it.isNotBlank() }?.let(::File)
-                    val nonZeroHeader = localFile != null && hasNonZeroHeader(localFile)
-                    if (expectedSize > 0L && existingPrefix in 1L until expectedSize && nonZeroHeader) {
-                        currentOffset.set(existingPrefix)
-                        manager.sendRequest(
-                            TdApi.DownloadFile(fid, DOWNLOAD_PRIORITY, existingPrefix, 0L, false)
+            if (triggerResult.isFailure) {
+                val throwable = triggerResult.exceptionOrNull()!!
+                if (throwable is TdException) {
+                    if (throwable.code == 429) {
+                        val waitSec = parseFloodWaitSeconds(throwable.message) ?: 5L
+                        triggerGlobalFloodWait(waitSec)
+                        awaitGlobalFloodWaitIfNeeded(key, initialItem)
+                        triggerResult = manager.sendRequest(
+                            TdApi.DownloadFile(currentFid, DOWNLOAD_PRIORITY, 0L, 0L, false)
                         )
                     } else {
-                        // Stale/zero-filled TDLib cache entry: purge and re-download from 0
-                        manager.sendRequest(TdApi.DeleteFile(fid))
-                        metaFile.delete()
-                        currentOffset.set(0L)
-                        continue
+                        throw IllegalStateException("TDLib ${throwable.code}: ${throwable.message}")
                     }
                 }
+            }
 
-                val baselineBytes = maxOf(
-                    currentOffset.get(),
-                    computeContiguousPrefixBytes(initialFile, expectedSize)
-                )
-                currentOffset.set(baselineBytes)
+            val initialFile = triggerResult.getOrThrow()
+            expectedSize = maxOf(expectedSize, initialFile.size, initialFile.expectedSize)
+            currentTargetSize.set(expectedSize)
+            val initialPrefix = initialFile.local?.downloadedPrefixSize?.coerceAtLeast(0L) ?: 0L
+            if (initialPrefix > currentDownloaded.get()) {
+                currentDownloaded.set(initialPrefix)
+            }
+
+            val completedFile: TdApi.File = if (
+                initialFile.local?.isDownloadingCompleted == true &&
+                initialPrefix > 0L &&
+                (expectedSize <= 0L || initialPrefix >= expectedSize) &&
+                !initialFile.local?.path.isNullOrBlank() &&
+                File(initialFile.local.path).exists()
+            ) {
+                initialFile
+            } else {
                 val speedTracker = SlidingWindowSpeedTracker(
                     windowMs = SPEED_WINDOW_MS,
                     alpha = SPEED_EMA_ALPHA
                 )
-                speedTracker.recordSample(System.currentTimeMillis(), baselineBytes)
-                var lastMetaSavedBytes = baselineBytes
+                speedTracker.recordSample(System.currentTimeMillis(), currentDownloaded.get())
+                var lastMetaSavedBytes = currentDownloaded.get()
 
                 coroutineScope {
                     val tickerJob = launch {
@@ -580,102 +578,56 @@ class ChunkDownloadManager private constructor(
                             delay(TICKER_INTERVAL_MS)
                             val now = System.currentTimeMillis()
                             if (now < globalFloodWaitUntilMs.get()) continue
-                            val verifiedBytes = currentOffset.get()
-                            val smoothedSpeed = speedTracker.recordSample(now, verifiedBytes)
+                            val bytes = currentDownloaded.get()
+                            val target = currentTargetSize.get()
+                            val smoothedSpeed = speedTracker.recordSample(now, bytes)
 
-                            if (verifiedBytes - lastMetaSavedBytes >= META_CHECKPOINT_INTERVAL_BYTES) {
+                            if (bytes - lastMetaSavedBytes >= META_CHECKPOINT_INTERVAL_BYTES) {
                                 writeMeta(
                                     metaFile,
                                     DownloadMeta(
-                                        fileSize = expectedSize,
+                                        fileSize = target,
                                         fileName = initialItem.fileName,
                                         mimeType = initialItem.mimeType,
-                                        downloadedBytes = verifiedBytes
+                                        downloadedBytes = bytes
                                     )
                                 )
-                                lastMetaSavedBytes = verifiedBytes
+                                lastMetaSavedBytes = bytes
                             }
 
                             updateTask(key, initialItem) {
                                 it.copy(
                                     status = DownloadStatus.Downloading,
-                                    downloadedBytes = verifiedBytes,
-                                    totalBytes = if (expectedSize > 0L) expectedSize else it.totalBytes,
-                                    speedBytesPerSec = smoothedSpeed
+                                    downloadedBytes = bytes,
+                                    totalBytes = if (target > 0L) target else it.totalBytes,
+                                    speedBytesPerSec = smoothedSpeed,
+                                    statusLabel = if (bytes == 0L) manager.connectionStateText.value else null
                                 )
-                            }
-                        }
-                    }
-
-                    val watchdogJob = launch {
-                        while (isActive) {
-                            delay(WATCHDOG_POLL_MS)
-                            val now = System.currentTimeMillis()
-                            if (now < globalFloodWaitUntilMs.get()) continue
-                            val currentGen = manager.networkGenerationId
-                            val networkChanged = currentGen != seenNetworkGeneration
-                            if (networkChanged) {
-                                seenNetworkGeneration = currentGen
-                                lastNetworkSwitchAtMs = now
-                            }
-                            val effectiveStallTimeout = if (lastNetworkSwitchAtMs > 0L &&
-                                (now - lastNetworkSwitchAtMs) < 30_000L
-                            ) {
-                                NETWORK_SWITCH_STALL_TIMEOUT_MS
-                            } else {
-                                STALL_TIMEOUT_MS
-                            }
-                            val stalled = (now - lastProgressAtMs.get()) >= effectiveStallTimeout
-                            val stuckConnecting = manager.isStuckConnectingAfterNetworkSwitch(now)
-                            if (networkChanged || stalled || stuckConnecting) {
-                                updateTask(key, initialItem) {
-                                    it.copy(
-                                        status = DownloadStatus.Reconnecting,
-                                        speedBytesPerSec = 0L
-                                    )
-                                }
-                                manager.resetSocketsForNetworkChange()
-                                val oldFid = currentFileId.get()
-                                manager.sendRequest(TdApi.CancelDownloadFile(oldFid, false))
-                                val refreshed = manager.resolveActiveFileId(initialItem, forceRefresh = true)
-                                if (refreshed > 0) {
-                                    currentFileId.set(refreshed)
-                                }
-                                val activeFid = currentFileId.get()
-                                val resumePrefix = currentOffset.get()
-                                val retryRes = manager.sendRequest(
-                                    TdApi.DownloadFile(activeFid, DOWNLOAD_PRIORITY, resumePrefix, 0L, false)
-                                )
-                                retryRes.exceptionOrNull()?.let { err ->
-                                    if (err is TdException && err.code == 429) {
-                                        val waitSec = parseFloodWaitSeconds(err.message) ?: 5L
-                                        triggerGlobalFloodWait(waitSec)
-                                    }
-                                }
-                                lastProgressAtMs.set(System.currentTimeMillis())
                             }
                         }
                     }
 
                     try {
-                        completedFile = manager.fileUpdates
-                            .filter { it.id == currentFileId.get() }
+                        manager.fileUpdates
+                            .filter { update ->
+                                update.id == currentFid ||
+                                    (itemUniqueId.isNotBlank() && update.remote?.uniqueId == itemUniqueId)
+                            }
                             .filter { file ->
-                                val dynamicSize = if (file.size > 0L) file.size else file.expectedSize
-                                if (expectedSize <= 0L && dynamicSize > 0L) {
-                                    expectedSize = dynamicSize
+                                val targetSize = maxOf(file.size, file.expectedSize, initialItem.fileSize)
+                                if (targetSize > currentTargetSize.get()) {
+                                    currentTargetSize.set(targetSize)
                                 }
-                                val targetSize = if (expectedSize > 0L) expectedSize else dynamicSize
-
-                                val downloaded = computeContiguousPrefixBytes(file, targetSize)
-                                val prev = currentOffset.get()
-                                val verifiedPrefix = maxOf(prev, downloaded)
-                                if (verifiedPrefix > prev) {
-                                    currentOffset.set(verifiedPrefix)
-                                    lastProgressAtMs.set(System.currentTimeMillis())
+                                if (targetSize > expectedSize) {
+                                    expectedSize = targetSize
                                 }
 
                                 val localInfo = file.local
+                                val downloaded = localInfo?.downloadedPrefixSize?.coerceAtLeast(0L) ?: 0L
+                                if (downloaded > currentDownloaded.get()) {
+                                    currentDownloaded.set(downloaded)
+                                }
+
                                 val hasPrefixReady = localInfo != null &&
                                     localInfo.path.isNotBlank() &&
                                     (localInfo.isDownloadingCompleted ||
@@ -687,60 +639,29 @@ class ChunkDownloadManager private constructor(
                                         is HeaderCheckResult.Valid -> earlyHeaderVerified = true
                                         is HeaderCheckResult.PendingPrefixBytes -> Unit
                                         is HeaderCheckResult.Blocked -> {
-                                            manager.sendRequest(TdApi.CancelDownloadFile(fid, false))
-                                            manager.sendRequest(TdApi.DeleteFile(fid))
+                                            manager.sendRequest(TdApi.CancelDownloadFile(file.id, false))
+                                            manager.sendRequest(TdApi.DeleteFile(file.id))
                                             metaFile.delete()
                                             throw IllegalStateException("Blocked Unsafe File: ${check.reason}")
                                         }
                                     }
                                 }
 
-                                if (localInfo != null &&
-                                    !localInfo.isDownloadingActive &&
-                                    !localInfo.isDownloadingCompleted &&
-                                    System.currentTimeMillis() >= globalFloodWaitUntilMs.get()
-                                ) {
-                                    scope.launch {
-                                        manager.sendRequest(
-                                            TdApi.DownloadFile(
-                                                file.id,
-                                                DOWNLOAD_PRIORITY,
-                                                verifiedPrefix,
-                                                0L,
-                                                false
-                                            )
-                                        )
-                                    }
-                                }
-
-                                if (localInfo?.isDownloadingCompleted == true &&
-                                    (targetSize <= 0L || !isFileVerifiedCompleted(file, targetSize))
-                                ) {
-                                    scope.launch {
-                                        manager.sendRequest(
-                                            TdApi.DownloadFile(
-                                                file.id,
-                                                DOWNLOAD_PRIORITY,
-                                                verifiedPrefix,
-                                                0L,
-                                                false
-                                            )
-                                        )
-                                    }
-                                    false
-                                } else {
-                                    targetSize > 0L && isFileVerifiedCompleted(file, targetSize)
-                                }
+                                localInfo != null &&
+                                    localInfo.isDownloadingCompleted &&
+                                    downloaded > 0L &&
+                                    (targetSize <= 0L || downloaded >= targetSize) &&
+                                    localInfo.path.isNotBlank() &&
+                                    File(localInfo.path).exists()
                             }
                             .first()
                     } finally {
                         tickerJob.cancel()
-                        watchdogJob.cancel()
                     }
                 }
             }
 
-            val finalFile = completedFile ?: error("Download did not complete")
+            val finalFile = completedFile
             val sourcePath = finalFile.local?.path.orEmpty()
             val sourceFile = File(sourcePath)
             if (sourcePath.isBlank() || !sourceFile.exists()) {

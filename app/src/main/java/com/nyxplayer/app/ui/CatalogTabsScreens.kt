@@ -651,7 +651,11 @@ fun LibraryTabScreen(
                                             "Waiting ${waitSec}s"
                                         }
                                         is DownloadStatus.Queued -> "Queued #${(task.status as DownloadStatus.Queued).position}"
-                                        else -> EtaFormatter.formatEta(item.fileSize, task.downloadedBytes, task.speedBytesPerSec)
+                                        else -> if (task.downloadedBytes == 0L && !task.statusLabel.isNullOrBlank()) {
+                                            task.statusLabel
+                                        } else {
+                                            EtaFormatter.formatEta(item.fileSize, task.downloadedBytes, task.speedBytesPerSec)
+                                        }
                                     }
                                     Text(
                                         text = "$pctText • $bytesText • $statusText",

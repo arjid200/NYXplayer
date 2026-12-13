@@ -1297,7 +1297,11 @@ private fun ActivePosterSpeedBadge(
                 is DownloadStatus.Paused -> "Paused"
                 is DownloadStatus.Reconnecting -> "Reconnecting..."
                 is DownloadStatus.SavingToFolder -> "Saving..."
-                else -> String.format(Locale.US, "%.1f MB/s", speedMb)
+                else -> if (taskState.downloadedBytes == 0L && !taskState.statusLabel.isNullOrBlank()) {
+                    taskState.statusLabel
+                } else {
+                    String.format(Locale.US, "%.1f MB/s", speedMb)
+                }
             },
             style = NyxTextStyles.TabularMono.copy(
                 fontSize = 11.sp,
