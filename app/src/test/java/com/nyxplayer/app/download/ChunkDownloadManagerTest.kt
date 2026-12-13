@@ -276,35 +276,34 @@ class ChunkDownloadManagerTest {
     }
 
     @Test
-    fun `slidingWindowSpeedTracker smooths 10s rolling window speed with heavy EMA`() {
+    fun `slidingWindowSpeedTracker smooths 3s rolling window speed with EMA`() {
         val tracker = ChunkDownloadManager.SlidingWindowSpeedTracker(
-            windowMs = 10_000L,
-            alpha = 0.15
+            windowMs = 3_000L,
+            alpha = 0.25
         )
         assertEquals(0L, tracker.recordSample(0L, 0L))
 
-        // Steady 4 MB/s (2 MB every 500 ms over 10s)
+        // Steady 4 MB/s (2 MB every 500 ms over 3s)
         var lastSpeed = 0L
-        for (tick in 1..20) {
+        for (tick in 1..6) {
             lastSpeed = tracker.recordSample(tick * 500L, tick * 2_000_000L)
         }
         assertEquals(4_000_000L, lastSpeed)
 
-        // Sudden 0-byte pause tick for 500ms shouldn't drop speed noticeably
-        val afterBriefPause = tracker.recordSample(21 * 500L, 40_000_000L)
-        assertTrue("Expected 10s window + 0.15 EMA to resist jitter: $afterBriefPause", afterBriefPause > 3_800_000L)
+        // Sudden 0-byte pause tick for 500ms shouldn't drop speed to 0
+        val afterBriefPause = tracker.recordSample(7 * 500L, 12_000_000L)
+        assertTrue("Expected 3s window + 0.25 EMA to resist sudden drop: $afterBriefPause", afterBriefPause > 3_500_000L)
     }
 
     @Test
-    fun `slidingWindowSpeedTracker enforces 1s warmup and 150MBps ceiling`() {
+    fun `slidingWindowSpeedTracker enforces 500ms warmup and 150MBps ceiling`() {
         val tracker = ChunkDownloadManager.SlidingWindowSpeedTracker()
         assertEquals(0L, tracker.recordSample(0L, 0L))
-        // Before 1,000 ms elapsed, speed must remain 0L even if bytes jump
-        assertEquals(0L, tracker.recordSample(500L, 500_000_000L))
-        assertEquals(0L, tracker.recordSample(750L, 800_000_000L))
+        // Before 500 ms elapsed, speed must remain 0L even if bytes jump
+        assertEquals(0L, tracker.recordSample(250L, 500_000_000L))
 
-        // After 1,000 ms elapsed with massive burst, speed is capped at 150 MB/s
-        val capped = tracker.recordSample(1_000L, 1_000_000_000L)
+        // After 500 ms elapsed with massive burst, speed is capped at 150 MB/s
+        val capped = tracker.recordSample(500L, 1_000_000_000L)
         assertEquals(ChunkDownloadManager.MAX_DISPLAY_SPEED_BYTES_PER_SEC, capped)
     }
 
@@ -412,5 +411,34 @@ class ChunkDownloadManagerTest {
                 downloadedSize = 240_000_000L
             )
         )
+    }
+
+    @Test
+    fun `lookupTaskState resolves by uniqueFileId when itemKey and fileId differ`() {
+        val activeItem = ForwardedMediaItem(
+            chatId = 100L,
+            messageId = 10L,
+            fileId = 55,
+            fileName = "Movie.mkv",
+            mimeType = "video/x-matroska",
+            fileSize = 1_000_000L,
+            receivedAtEpochSec = 100,
+            senderUserId = 42L,
+            uniqueFileId = "unique_movie_abc"
+        )
+        val state = com.nyxplayer.app.download.DownloadTaskState(
+            itemKey = activeItem.itemKey,
+            item = activeItem,
+            status = com.nyxplayer.app.download.DownloadStatus.Downloading,
+            downloadedBytes = 740_000L,
+            totalBytes = 1_000_000L,
+            speedBytesPerSec = 7_400_000L
+        )
+        val downloads = mapOf(activeItem.itemKey to state)
+
+        val rotatedUiItem = activeItem.copy(messageId = 99L, fileId = 88)
+        val found = ChunkDownloadManager.lookupTaskState(downloads, rotatedUiItem)
+        assertEquals(740_000L, found?.downloadedBytes)
+        assertEquals(7_400_000L, found?.speedBytesPerSec)
     }
 }

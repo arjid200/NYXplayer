@@ -29,10 +29,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -123,6 +126,20 @@ class ChunkDownloadManager private constructor(
 
     private val _downloads = MutableStateFlow<Map<String, DownloadTaskState>>(emptyMap())
     val downloads: StateFlow<Map<String, DownloadTaskState>> = _downloads.asStateFlow()
+
+    val downloadStatesByUniqueId: StateFlow<Map<String, DownloadTaskState>> = _downloads
+        .map { current ->
+            val mapped = LinkedHashMap<String, DownloadTaskState>(current.size * 2)
+            for ((key, state) in current) {
+                val uid = state.item.uniqueFileId.trim()
+                if (uid.isNotBlank()) {
+                    mapped[uid] = state
+                }
+                mapped[key] = state
+            }
+            mapped
+        }
+        .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     private class ActiveDownloadEntry(
         val itemKey: String,
@@ -707,8 +724,9 @@ class ChunkDownloadManager private constructor(
             } else {
                 awaitGlobalFloodWaitIfNeeded(key, initialItem)
 
+                val resumePrefixOffset = freshFile?.local?.downloadedPrefixSize?.coerceAtLeast(0L) ?: 0L
                 var triggerResult = manager.sendRequest(
-                    TdApi.DownloadFile(activeFid, DOWNLOAD_PRIORITY, 0L, 0L, false)
+                    TdApi.DownloadFile(activeFid, DOWNLOAD_PRIORITY, resumePrefixOffset, 0L, false)
                 )
 
                 if (triggerResult.isFailure) {
@@ -725,7 +743,7 @@ class ChunkDownloadManager private constructor(
                             activeEntry.activeFileId.set(refreshed)
                             activeDownloadFileIds[key] = refreshed
                             triggerResult = manager.sendRequest(
-                                TdApi.DownloadFile(refreshed, DOWNLOAD_PRIORITY, 0L, 0L, false)
+                                TdApi.DownloadFile(refreshed, DOWNLOAD_PRIORITY, resumePrefixOffset, 0L, false)
                             )
                         }
                     }
@@ -739,7 +757,13 @@ class ChunkDownloadManager private constructor(
                             triggerGlobalFloodWait(waitSec)
                             awaitGlobalFloodWaitIfNeeded(key, initialItem)
                             triggerResult = manager.sendRequest(
-                                TdApi.DownloadFile(activeEntry.activeFileId.get(), DOWNLOAD_PRIORITY, 0L, 0L, false)
+                                TdApi.DownloadFile(
+                                    activeEntry.activeFileId.get(),
+                                    DOWNLOAD_PRIORITY,
+                                    resumePrefixOffset,
+                                    0L,
+                                    false
+                                )
                             )
                         } else {
                             throw IllegalStateException("TDLib ${throwable.code}: ${throwable.message}")
@@ -1213,6 +1237,21 @@ class ChunkDownloadManager private constructor(
     }
 
     companion object {
+        fun lookupTaskState(
+            downloads: Map<String, DownloadTaskState>,
+            item: ForwardedMediaItem
+        ): DownloadTaskState? {
+            downloads[item.itemKey]?.let { return it }
+            val uid = item.uniqueFileId.trim()
+            if (uid.isNotBlank()) {
+                downloads.values.firstOrNull { it.item.uniqueFileId.trim() == uid }?.let { return it }
+            }
+            if (item.fileId > 0) {
+                downloads.values.firstOrNull { it.item.fileId == item.fileId }?.let { return it }
+            }
+            return null
+        }
+
         internal fun seedResumeProgressBytes(
             metaDownloadedBytes: Long,
             prefixSize: Long,
@@ -1304,11 +1343,11 @@ class ChunkDownloadManager private constructor(
         private const val NETWORK_SWITCH_STALL_TIMEOUT_MS = 8_000L
         private const val STALL_TIMEOUT_MS = 15_000L
         private const val TICKER_INTERVAL_MS = 500L
-        private const val UI_EMIT_INTERVAL_MS = 1_000L
-        private const val SPEED_WINDOW_MS = 10_000L
-        private const val SPEED_EMA_ALPHA = 0.15
-        private const val MIN_SPEED_ELAPSED_MS = 1_000L
-        private const val MIN_SPEED_GROWTH_BYTES = 65_536L // 64 KB
+        private const val UI_EMIT_INTERVAL_MS = 500L
+        private const val SPEED_WINDOW_MS = 3_000L
+        private const val SPEED_EMA_ALPHA = 0.25
+        private const val MIN_SPEED_ELAPSED_MS = 500L
+        private const val MIN_SPEED_GROWTH_BYTES = 16_384L // 16 KB
         internal const val MAX_DISPLAY_SPEED_BYTES_PER_SEC = 150L * 1024L * 1024L // 150 MB/s cap
         private const val SPEED_SAMPLE_INTERVAL_MS = TICKER_INTERVAL_MS
         private const val EMA_WINDOW_SECONDS = 3.0

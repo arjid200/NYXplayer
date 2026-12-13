@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nyxplayer.app.download.ChunkDownloadManager
 import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
 import com.nyxplayer.app.download.EtaFormatter
@@ -135,12 +136,12 @@ fun DetailScreen(
     )
     val remainingInActiveSeason = activeSeriesSeason?.episodes
         ?.map { it.item }
-        ?.filter { downloads[it.itemKey]?.status !is DownloadStatus.Completed }
+        ?.filter { ChunkDownloadManager.lookupTaskState(downloads, it)?.status !is DownloadStatus.Completed }
         ?: emptyList()
     val anySeriesActive = seriesEntry?.seasons
         ?.flatMap { it.episodes }
         ?.any {
-            val st = downloads[it.item.itemKey]?.status
+            val st = ChunkDownloadManager.lookupTaskState(downloads, it.item)?.status
             st is DownloadStatus.Downloading || st is DownloadStatus.Queued || st is DownloadStatus.Reconnecting
         } == true
 
@@ -148,7 +149,7 @@ fun DetailScreen(
         is MovieEntry -> entry.item
         is SeriesFolder -> entry.seasons.firstOrNull()?.episodes?.firstOrNull()?.item
     }
-    val primaryStatus = primaryItem?.let { downloads[it.itemKey]?.status }
+    val primaryStatus = primaryItem?.let { ChunkDownloadManager.lookupTaskState(downloads, it)?.status }
     val savedUri = remember(primaryStatus) {
         val loc = (primaryStatus as? DownloadStatus.Completed)?.savedLocation
         if (loc != null && (loc.startsWith("content://") || loc.startsWith("file://"))) {
@@ -209,7 +210,7 @@ fun DetailScreen(
             when (entry) {
                 is MovieEntry -> {
                     val item = entry.item
-                    val taskState = downloads[item.itemKey]
+                    val taskState = ChunkDownloadManager.lookupTaskState(downloads, item)
                     val status = taskState?.status ?: DownloadStatus.Idle
                     val tags = remember(item.fileName, item.fileSize) {
                         EtaFormatter.extractTechnicalTags(item.fileName) + formatFileSize(item.fileSize)
@@ -329,10 +330,10 @@ fun DetailScreen(
                         if (selectedSeason != null) {
                             val remainingInSeason = selectedSeason.episodes
                                 .map { it.item }
-                                .filter { downloads[it.itemKey]?.status !is DownloadStatus.Completed }
+                                .filter { ChunkDownloadManager.lookupTaskState(downloads, it)?.status !is DownloadStatus.Completed }
 
                             val activeInSeries = entry.seasons.flatMap { it.episodes }.map { it.item }.filter { ep ->
-                                val st = downloads[ep.itemKey]?.status
+                                val st = ChunkDownloadManager.lookupTaskState(downloads, ep)?.status
                                 st is DownloadStatus.Downloading || st is DownloadStatus.Reconnecting || st is DownloadStatus.Queued
                             }
 
@@ -514,7 +515,7 @@ fun DetailScreen(
                             selectedSeason.episodes.forEach { ep ->
                                 AppleTvEpisodeRow(
                                     episode = ep,
-                                    taskState = downloads[ep.item.itemKey],
+                                    taskState = ChunkDownloadManager.lookupTaskState(downloads, ep.item),
                                     onPlay = { onPlayMedia(ep.item) },
                                     onStartOrResume = { onStartOrResumeDownload(ep.item) },
                                     onPause = { onPauseDownload(ep.item.itemKey) },
@@ -715,7 +716,7 @@ fun DetailScreen(
         pendingDeleteRequest?.let { (sheetTitle, targetItems) ->
             val anyLocal = remember(targetItems, downloads) {
                 targetItems.any { item ->
-                    downloads[item.itemKey]?.status is DownloadStatus.Completed ||
+                    ChunkDownloadManager.lookupTaskState(downloads, item)?.status is DownloadStatus.Completed ||
                         !item.localSavedUri.isNullOrBlank()
                 }
             }
