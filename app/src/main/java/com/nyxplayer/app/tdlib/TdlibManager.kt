@@ -707,13 +707,32 @@ class TdlibManager(context: Context) {
             }
         }
 
+        val thumbsDir = File(appContext.filesDir, "thumbs").apply { mkdirs() }
         val photosSnapshot = if (matchedPhoto) snapshotPhotos() else emptyList()
         updateAndPersistMediaItems { current ->
             var changed = false
             val withThumb = current.map { item ->
-                if (item.thumbnailFileId == fileId && item.thumbnailPath != localPath) {
-                    changed = true
-                    item.copy(thumbnailPath = localPath)
+                if (item.thumbnailFileId == fileId) {
+                    val thumbKey = item.uniqueFileId.ifBlank { item.itemKey }
+                        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val uniqueThumbFile = File(thumbsDir, "$thumbKey.jpg")
+                    val resolvedThumbPath = runCatching {
+                        val src = File(localPath)
+                        if (src.exists() && src.isFile && (!uniqueThumbFile.exists() || uniqueThumbFile.length() == 0L)) {
+                            src.copyTo(uniqueThumbFile, overwrite = true)
+                        }
+                        if (uniqueThumbFile.exists() && uniqueThumbFile.length() > 0L) {
+                            uniqueThumbFile.absolutePath
+                        } else {
+                            localPath
+                        }
+                    }.getOrDefault(localPath)
+                    if (item.thumbnailPath != resolvedThumbPath) {
+                        changed = true
+                        item.copy(thumbnailPath = resolvedThumbPath)
+                    } else {
+                        item
+                    }
                 } else {
                     item
                 }

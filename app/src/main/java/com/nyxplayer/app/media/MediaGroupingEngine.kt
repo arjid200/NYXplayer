@@ -340,15 +340,30 @@ object PosterPairingEngine {
         }
     }
 
+    private val ARTICLES = setOf("the", "a", "an")
+    private val YEAR_REGEX = Regex("\\b(19|20)\\d{2}\\b")
+
     private fun isTitleMatch(captionNorm: String, itemTitleNorm: String): Boolean {
         if (captionNorm.isBlank() || itemTitleNorm.isBlank()) return false
-        if (captionNorm == itemTitleNorm) return true
-        val captionTokens = captionNorm.split(' ').filter { it.length >= 2 }.toSet()
-        val itemTokens = itemTitleNorm.split(' ').filter { it.length >= 2 }.toSet()
-        if (captionTokens.isEmpty() || itemTokens.isEmpty()) return false
+        val captionYears = YEAR_REGEX.findAll(captionNorm).map { it.value }.toSet()
+        val itemYears = YEAR_REGEX.findAll(itemTitleNorm).map { it.value }.toSet()
+        if (captionYears.isNotEmpty() && itemYears.isNotEmpty() && captionYears.intersect(itemYears).isEmpty()) {
+            return false
+        }
+
+        val captionTokens = captionNorm.split(' ')
+            .filter { it.length >= 2 && it !in ARTICLES }
+            .toSet()
+        val itemTokens = itemTitleNorm.split(' ')
+            .filter { it.length >= 2 && it !in ARTICLES }
+            .toSet()
+        if (captionTokens.isEmpty() || itemTokens.isEmpty()) {
+            return captionNorm == itemTitleNorm
+        }
         val intersection = captionTokens.intersect(itemTokens).size
-        val minSize = minOf(captionTokens.size, itemTokens.size)
-        return intersection == minSize && (intersection >= 2 || captionNorm.length >= 5)
+        val denominator = maxOf(captionTokens.size, itemTokens.size)
+        val overlap = intersection.toDouble() / denominator.toDouble()
+        return overlap >= 0.75
     }
 
     private fun findBestPhotoForItem(

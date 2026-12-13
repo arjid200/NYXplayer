@@ -209,4 +209,43 @@ class PosterArtworkTest {
         assertNull(cleaned[1].posterPath)
         assertEquals("/cache/unique.jpg", cleaned[2].posterPath)
     }
+
+    @Test
+    fun pairPosters_rejectsYearMismatchAndLowTokenOverlap() {
+        val movie2022 = sampleItem(
+            messageId = 60L,
+            fileName = "Avatar.The.Way.of.Water.2022.1080p.mkv",
+            receivedAtEpochSec = 1_700_000_200
+        )
+        val photo2009 = PosterPhoto(
+            chatId = 100L,
+            messageId = 59L,
+            mediaAlbumId = 0L,
+            receivedAtEpochSec = 1_700_000_000,
+            caption = "Avatar 2009",
+            fileId = 710,
+            localPath = "/cache/avatar_2009.jpg"
+        )
+        val paired = PosterPairingEngine.pairPosters(listOf(movie2022), listOf(photo2009))
+        assertNull("Mismatched year/title must be rejected", paired[0].posterPath)
+    }
+
+    @Test
+    fun clearDuplicatedPosters_clearsSharedThumbnailAcrossUnrelatedTitles() {
+        val movie1 = sampleItem(
+            messageId = 70L,
+            fileName = "Alpha.2024.mkv",
+            receivedAtEpochSec = 100
+        ).copy(thumbnailPath = "/cache/shared_thumb.jpg")
+        val movie2 = sampleItem(
+            messageId = 71L,
+            fileName = "Beta.2024.mkv",
+            receivedAtEpochSec = 200
+        ).copy(thumbnailPath = "/cache/shared_thumb.jpg")
+
+        val (cleaned, changed) = CatalogCacheRepository.clearDuplicatedPosters(listOf(movie1, movie2))
+        assertTrue(changed)
+        assertNull(cleaned[0].thumbnailPath)
+        assertNull(cleaned[1].thumbnailPath)
+    }
 }

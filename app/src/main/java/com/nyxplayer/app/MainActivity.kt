@@ -423,11 +423,16 @@ class MainActivity : ComponentActivity() {
                                     scope.launch { app.tdlibManager.refreshSeriesMetadata(items) }
                                 },
                                 onRemoveCatalogItems = { items, deleteLocal ->
-                                    if (deleteLocal) {
+                                    scope.launch(Dispatchers.IO) {
                                         items.forEach { item ->
-                                            val uri = app.localLibraryManager.findMatch(item)?.mediaStoreUri
+                                            app.chunkDownloadManager.cancelAndPurge(item)
+                                            val matchedLocal = app.localLibraryManager.findMatch(item)
+                                            val uri = matchedLocal?.mediaStoreUri
                                                 ?: item.localSavedUri?.let { Uri.parse(it) }
-                                            if (uri != null) {
+                                            val isPartialExport = matchedLocal != null &&
+                                                item.fileSize > 0L &&
+                                                matchedLocal.sizeBytes < item.fileSize
+                                            if (uri != null && (deleteLocal || isPartialExport)) {
                                                 performDelete(uri, item)
                                             }
                                         }

@@ -35,7 +35,7 @@ fun ArtworkBackdrop(
     Box(modifier = modifier.background(fallbackBrush)) {
         if (!artworkPath.isNullOrBlank()) {
             val resolvedCacheKey = remember(artworkPath, cacheKey) {
-                if (!cacheKey.isNullOrBlank()) "${cacheKey}_${artworkPath}" else artworkPath
+                if (!cacheKey.isNullOrBlank()) "poster_${cacheKey}_${artworkPath}" else "poster_${artworkPath}"
             }
             val imageRequest = remember(artworkPath, resolvedCacheKey, context) {
                 ImageRequest.Builder(context)

@@ -274,27 +274,33 @@ class CatalogCacheRepository(
         ): Pair<List<ForwardedMediaItem>, Boolean> {
             if (items.size <= 1) return items to false
             val titleKeyByPoster = HashMap<String, MutableSet<String>>()
-            val itemTitleKey = HashMap<String, String>(items.size)
+            val titleKeyByThumb = HashMap<String, MutableSet<String>>()
             for (item in items) {
                 val titleKey = when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
                     is ParsedMediaKind.SeriesEpisode -> "series:${parsed.seriesTitle.lowercase(Locale.US)}"
                     is ParsedMediaKind.Movie -> "movie:${parsed.cleanTitle.lowercase(Locale.US)}"
                 }
-                itemTitleKey[item.itemKey] = titleKey
-                val poster = item.posterPath?.takeIf { it.isNotBlank() } ?: continue
-                titleKeyByPoster.getOrPut(poster) { HashSet() }.add(titleKey)
+                item.posterPath?.takeIf { it.isNotBlank() }?.let { poster ->
+                    titleKeyByPoster.getOrPut(poster) { HashSet() }.add(titleKey)
+                }
+                item.thumbnailPath?.takeIf { it.isNotBlank() }?.let { thumb ->
+                    titleKeyByThumb.getOrPut(thumb) { HashSet() }.add(titleKey)
+                }
             }
-            val duplicatedPosters = titleKeyByPoster
-                .filterValues { it.size > 1 }
-                .keys
-            if (duplicatedPosters.isEmpty()) return items to false
+            val duplicatedPosters = titleKeyByPoster.filterValues { it.size > 1 }.keys
+            val duplicatedThumbs = titleKeyByThumb.filterValues { it.size > 1 }.keys
+            if (duplicatedPosters.isEmpty() && duplicatedThumbs.isEmpty()) return items to false
 
             var changed = false
             val cleaned = items.map { item ->
-                val poster = item.posterPath
-                if (!poster.isNullOrBlank() && poster in duplicatedPosters) {
+                val clearPoster = !item.posterPath.isNullOrBlank() && item.posterPath in duplicatedPosters
+                val clearThumb = !item.thumbnailPath.isNullOrBlank() && item.thumbnailPath in duplicatedThumbs
+                if (clearPoster || clearThumb) {
                     changed = true
-                    item.copy(posterPath = null)
+                    item.copy(
+                        posterPath = if (clearPoster) null else item.posterPath,
+                        thumbnailPath = if (clearThumb) null else item.thumbnailPath
+                    )
                 } else {
                     item
                 }

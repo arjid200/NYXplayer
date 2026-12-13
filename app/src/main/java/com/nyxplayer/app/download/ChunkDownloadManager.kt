@@ -391,6 +391,46 @@ class ChunkDownloadManager private constructor(
         }
     }
 
+    suspend fun cancelAndPurge(item: ForwardedMediaItem) {
+        val key = item.itemKey
+        userPausedKeys.remove(key)
+        activeJobs.remove(key)?.cancel()
+        val entry = activeEntries.remove(key)
+        val trackedFid = activeDownloadFileIds.remove(key)
+        activeDownloadUniqueIds.remove(key)
+        batchQueueMutex.withLock {
+            batchQueue.removeAll { it.itemKey == key }
+            updateQueuedPositionsLocked()
+        }
+        metaFileFor(key).delete()
+        File(workDir, "$key.part").delete()
+        _downloads.update { current -> current - key }
+
+        val manager = tdlibManager ?: return
+        val candidateFids = linkedSetOf<Int>().apply {
+            entry?.activeFileId?.get()?.takeIf { it > 0 }?.let(::add)
+            trackedFid?.takeIf { it > 0 }?.let(::add)
+            if (item.fileId > 0) add(item.fileId)
+        }
+        if (candidateFids.isEmpty() && item.remoteFileId.isNotBlank()) {
+            manager.resolveActiveFile(item, forceRefresh = false)?.id?.takeIf { it > 0 }?.let {
+                candidateFids.add(it)
+            }
+        }
+        for (fid in candidateFids) {
+            val info = manager.sendRequest(TdApi.GetFile(fid)).getOrNull()
+            manager.sendRequest(TdApi.CancelDownloadFile(fid, false))
+            manager.sendRequest(TdApi.DeleteFile(fid))
+            val localPath = info?.local?.path
+            if (!localPath.isNullOrBlank()) {
+                runCatching {
+                    val f = File(localPath)
+                    if (f.exists()) f.delete()
+                }
+            }
+        }
+    }
+
     fun enqueueOrderedBatch(items: List<ForwardedMediaItem>) {
         if (items.isEmpty()) return
         scope.launch {
