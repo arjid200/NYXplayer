@@ -130,6 +130,24 @@ class CredentialsRepository(context: Context) {
         }
     }
 
+    val autoClearWatchedStreamsFlow: Flow<Boolean> = appContext.credentialsDataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { preferences ->
+            preferences[KEY_AUTO_CLEAR_WATCHED_STREAMS] ?: true
+        }
+
+    suspend fun setAutoClearWatchedStreams(enabled: Boolean) {
+        appContext.credentialsDataStore.edit { preferences ->
+            preferences[KEY_AUTO_CLEAR_WATCHED_STREAMS] = enabled
+        }
+    }
+
     suspend fun saveCredentials(credentials: UserCredentials) {
         val encoded = withContext(Dispatchers.IO) {
             val plaintext = serializeCredentials(credentials).toByteArray(Charsets.UTF_8)
@@ -167,6 +185,7 @@ class CredentialsRepository(context: Context) {
         private val KEY_CREDENTIALS_BLOB = stringPreferencesKey("credentials_blob")
         private val KEY_BATTERY_BANNER_DISMISSED = booleanPreferencesKey("battery_banner_dismissed")
         private val KEY_LIBRARY_FOLDER_URI = stringPreferencesKey("library_folder_uri")
+        private val KEY_AUTO_CLEAR_WATCHED_STREAMS = booleanPreferencesKey("auto_clear_watched_streams")
 
         internal fun serializeCredentials(credentials: UserCredentials): String {
             val props = Properties().apply {

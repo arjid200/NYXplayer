@@ -10,6 +10,7 @@ import com.nyxplayer.app.download.DownloadForegroundService
 import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.player.PlaybackPositionStore
 import com.nyxplayer.app.storage.LocalLibraryManager
+import com.nyxplayer.app.storage.StreamCacheManager
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.tdlib.TdlibManager
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +39,9 @@ class NyxApplication : Application() {
         private set
 
     lateinit var playbackPositionStore: PlaybackPositionStore
+        private set
+
+    lateinit var streamCacheManager: StreamCacheManager
         private set
 
     @Volatile
@@ -69,9 +73,17 @@ class NyxApplication : Application() {
         localLibraryManager = LocalLibraryManager(this)
         chunkDownloadManager = ChunkDownloadManager(this, tdlibManager, localLibraryManager)
         playbackPositionStore = PlaybackPositionStore(this)
+        streamCacheManager = StreamCacheManager(
+            context = this,
+            tdlibManager = tdlibManager,
+            chunkDownloadManager = chunkDownloadManager,
+            playbackPositionStore = playbackPositionStore,
+            credentialsRepository = credentialsRepository
+        )
 
         appScope.launch {
             localLibraryManager.scanLibrary()
+            streamCacheManager.enforceStorageBudget()
         }
 
         credentialsRepository.libraryFolderUriFlow

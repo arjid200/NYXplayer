@@ -140,7 +140,7 @@ class PlaybackPositionStore(
     companion object {
         private const val STORE_FILE_NAME = "nyx_playback_positions.properties"
         internal const val MIN_WATCHED_MS = 5_000L
-        internal const val COMPLETION_FRACTION = 0.92f
+        internal const val COMPLETION_FRACTION = 0.90f
         internal const val POST_CREDITS_WINDOW_MS = 60_000L
 
         fun keyFor(item: ForwardedMediaItem): String {

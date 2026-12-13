@@ -45,12 +45,18 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nyxplayer.app.NyxApplication
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,6 +98,13 @@ fun SettingsScreen(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+    val app = remember(context) { context.applicationContext as? NyxApplication }
+    val streamCacheManager = app?.streamCacheManager
+    val credentialsRepository = app?.credentialsRepository
+    val autoClearWatchedStreams by (credentialsRepository?.autoClearWatchedStreamsFlow
+        ?: remember { MutableStateFlow(true) })
+        .collectAsStateWithLifecycle(initialValue = true)
 
     var fanartKeyText by rememberSaveable(credentials.fanartApiKey) {
         mutableStateOf(credentials.fanartApiKey)
@@ -104,6 +117,9 @@ fun SettingsScreen(
     var showShareGuide by rememberSaveable { mutableStateOf(false) }
 
     var streamCacheBytes by remember { mutableLongStateOf(computeStreamCacheBytes(context)) }
+    LaunchedEffect(streamCacheManager) {
+        streamCacheBytes = streamCacheManager?.computeTemporaryCacheBytes() ?: computeStreamCacheBytes(context)
+    }
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
@@ -124,7 +140,10 @@ fun SettingsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isIgnoringBattery = checkBatteryIgnored(context)
-                streamCacheBytes = computeStreamCacheBytes(context)
+                coroutineScope.launch {
+                    streamCacheBytes = streamCacheManager?.computeTemporaryCacheBytes()
+                        ?: computeStreamCacheBytes(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -324,9 +343,14 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .clickable {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            clearStreamCache(context)
-                            streamCacheBytes = computeStreamCacheBytes(context)
-                            Toast.makeText(context, "Stream cache cleared", Toast.LENGTH_SHORT).show()
+                            coroutineScope.launch {
+                                streamCacheBytes = streamCacheManager?.clearAllTemporaryStreamCache()
+                                    ?: run {
+                                        clearStreamCache(context)
+                                        computeStreamCacheBytes(context)
+                                    }
+                                Toast.makeText(context, "Stream cache cleared", Toast.LENGTH_SHORT).show()
+                            }
                         }
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -353,6 +377,49 @@ fun SettingsScreen(
                         text = formatFileSize(streamCacheBytes),
                         fontSize = 13.sp,
                         color = AppleTvColors.TextSecondary
+                    )
+                }
+                AppleTvHairline()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Auto-Clear Watched Streams",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = AppleTvColors.TextPrimary
+                        )
+                        Text(
+                            text = "Purge finished stream chunks (≥ 90%) while keeping downloads",
+                            fontSize = 12.sp,
+                            color = AppleTvColors.TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = autoClearWatchedStreams,
+                        onCheckedChange = { enabled ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            coroutineScope.launch {
+                                credentialsRepository?.setAutoClearWatchedStreams(enabled)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = AppleTvColors.Emerald,
+                            uncheckedThumbColor = Color.White,
+                            uncheckedTrackColor = Color(0xFF39393D),
+                            uncheckedBorderColor = Color.Transparent
+                        )
                     )
                 }
                 AppleTvHairline()

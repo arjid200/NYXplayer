@@ -343,6 +343,8 @@ fun PlayerScreen(
             .build()
     }
 
+    var activeStreamFileId by remember(item.itemKey) { mutableIntStateOf(item.fileId) }
+
     LaunchedEffect(exoPlayer, item.itemKey, localCompletedUri) {
         currentPositionMs = 0L
         durationMs = 0L
@@ -359,6 +361,7 @@ fun PlayerScreen(
         } else {
             isPreparingStream = true
             val fid = tdlibManager.resolveActiveFileId(item).takeIf { it > 0 } ?: item.fileId
+            activeStreamFileId = fid
             val streamUri = Uri.parse("tdlib://stream/$fid?size=${item.fileSize}")
             resolvedStreamUri = streamUri
             isPreparingStream = false
@@ -415,6 +418,9 @@ fun PlayerScreen(
     val playbackPositionStore = remember(context) {
         (context.applicationContext as? NyxApplication)?.playbackPositionStore
     }
+    val streamCacheManager = remember(context) {
+        (context.applicationContext as? NyxApplication)?.streamCacheManager
+    }
 
     DisposableEffect(exoPlayer) {
         onDispose {
@@ -461,6 +467,7 @@ fun PlayerScreen(
                         isPreparingStream = true
                         val freshFid = tdlibManager.resolveActiveFileId(item, forceRefresh = true)
                             .takeIf { it > 0 } ?: item.fileId
+                        activeStreamFileId = freshFid
                         val retryUri = Uri.parse("tdlib://stream/$freshFid?size=${item.fileSize}")
                         resolvedStreamUri = retryUri
                         isPreparingStream = false
@@ -476,8 +483,21 @@ fun PlayerScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            playbackPositionStore?.saveProgress(item, exoPlayer.currentPosition, exoPlayer.duration)
+            val posMs = exoPlayer.currentPosition
+            val durMs = exoPlayer.duration
+            playbackPositionStore?.saveProgress(item, posMs, durMs)
             exoPlayer.removeListener(listener)
+            streamCacheManager?.let { cacheMgr ->
+                val fidForPurge = activeStreamFileId
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    cacheMgr.onStreamClosed(
+                        item = item,
+                        activeFileId = fidForPurge,
+                        positionMs = posMs,
+                        durationMs = durMs
+                    )
+                }
+            }
         }
     }
 
