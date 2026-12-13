@@ -151,6 +151,9 @@ class ChunkDownloadManager private constructor(
         val metaFile: File,
         val earlyHeaderVerified: AtomicBoolean = AtomicBoolean(false),
         val headerCheckInFlight: AtomicBoolean = AtomicBoolean(false),
+        val isDownloadingActive: AtomicBoolean = AtomicBoolean(false),
+        val hasReceivedNewBytes: AtomicBoolean = AtomicBoolean(false),
+        val lastByteAdvanceAtMs: AtomicLong = AtomicLong(System.currentTimeMillis()),
         val completionSignal: CompletableDeferred<TdApi.File> = CompletableDeferred()
     )
 
@@ -158,6 +161,7 @@ class ChunkDownloadManager private constructor(
     private val activeEntries = ConcurrentHashMap<String, ActiveDownloadEntry>()
     private val activeDownloadFileIds = ConcurrentHashMap<String, Int>()
     private val activeDownloadUniqueIds = ConcurrentHashMap<String, String>()
+    private val pausedFileIds = ConcurrentHashMap<String, Int>()
     private val userPausedKeys = ConcurrentHashMap.newKeySet<String>()
     private val batchQueue = ArrayDeque<ForwardedMediaItem>()
 
@@ -218,12 +222,15 @@ class ChunkDownloadManager private constructor(
         }
 
         val localInfo = file.local ?: return
+        entry.isDownloadingActive.set(localInfo.isDownloadingActive)
         val effectiveBytes = computeEffectiveDisplayBytes(
             downloadedPrefixSize = localInfo.downloadedPrefixSize,
             downloadedSize = localInfo.downloadedSize
         )
         if (effectiveBytes > entry.currentDownloaded.get()) {
             entry.currentDownloaded.set(effectiveBytes)
+            entry.lastByteAdvanceAtMs.set(System.currentTimeMillis())
+            entry.hasReceivedNewBytes.set(true)
         }
 
         // Never drop UpdateFile for an active entry: if UI was stuck on Paused/Connecting, unlock immediately
@@ -348,6 +355,9 @@ class ChunkDownloadManager private constructor(
         activeDownloadUniqueIds.remove(itemKey)
         val state = _downloads.value[itemKey] ?: return
         val fidToCancel = resolvedFid ?: state.item.fileId
+        if (fidToCancel > 0) {
+            pausedFileIds[itemKey] = fidToCancel
+        }
         if (state.status is DownloadStatus.Downloading ||
             state.status is DownloadStatus.FloodWait ||
             state.status is DownloadStatus.Reconnecting
@@ -381,6 +391,7 @@ class ChunkDownloadManager private constructor(
 
     fun cancelDownload(itemKey: String) {
         userPausedKeys.remove(itemKey)
+        pausedFileIds.remove(itemKey)
         activeJobs.remove(itemKey)?.cancel()
         val resolvedFid = activeDownloadFileIds.remove(itemKey)
         activeDownloadUniqueIds.remove(itemKey)
@@ -409,6 +420,7 @@ class ChunkDownloadManager private constructor(
     suspend fun cancelAndPurge(item: ForwardedMediaItem) {
         val key = item.itemKey
         userPausedKeys.remove(key)
+        pausedFileIds.remove(key)
         activeJobs.remove(key)?.cancel()
         val entry = activeEntries.remove(key)
         val trackedFid = activeDownloadFileIds.remove(key)
@@ -714,13 +726,19 @@ class ChunkDownloadManager private constructor(
 
         manager.acquireHighPerfDownloadLocks()
         try {
-            // Resolve fresh TdApi.File first and inspect whether TDLib already completed or progressed it
-            val freshFile = manager.resolveActiveFile(initialItem, forceRefresh = false)
-                ?: if (initialItem.fileId > 0) manager.sendRequest(TdApi.GetFile(initialItem.fileId)).getOrNull() else null
-            val activeFid = freshFile?.id?.takeIf { it > 0 } ?: initialItem.fileId
+            // Reuse warm fileId from current session to skip slow GetRemoteFile/GetMessage round-trips
+            val warmFid = pausedFileIds.remove(key) ?: initialItem.fileId.takeIf { it > 0 }
+            val freshFile = if (warmFid != null && warmFid > 0) {
+                manager.sendRequest(TdApi.GetFile(warmFid)).getOrNull()
+                    ?: manager.resolveActiveFile(initialItem, forceRefresh = false)
+            } else {
+                manager.resolveActiveFile(initialItem, forceRefresh = false)
+            }
+            val activeFid = freshFile?.id?.takeIf { it > 0 } ?: warmFid ?: initialItem.fileId
             if (activeFid <= 0) {
                 error("File reference unavailable")
             }
+            manager.wakeNetworkTransport()
 
             val itemUniqueId = freshFile?.remote?.uniqueId?.takeIf { it.isNotBlank() }
                 ?: manager.mediaItems.value
@@ -761,7 +779,10 @@ class ChunkDownloadManager private constructor(
                     status = DownloadStatus.Downloading,
                     downloadedBytes = seededBytes,
                     totalBytes = if (expectedSize > 0L) expectedSize else it.totalBytes,
-                    statusLabel = if (seededBytes == 0L) manager.connectionStateText.value else null
+                    statusLabel = when {
+                        seededBytes > 0L -> "Resuming..."
+                        else -> manager.connectionStateText.value
+                    }
                 )
             }
 
@@ -850,8 +871,12 @@ class ChunkDownloadManager private constructor(
                         windowMs = SPEED_WINDOW_MS,
                         alpha = SPEED_EMA_ALPHA
                     )
-                    speedTracker.recordSample(System.currentTimeMillis(), activeEntry.currentDownloaded.get())
-                    var lastMetaSavedBytes = activeEntry.currentDownloaded.get()
+                    var trackerResetDone = false
+                    var prevTickerBytes = activeEntry.currentDownloaded.get()
+                    var consecutiveLowThroughputSec = 0
+                    var lastRecoveryAtMs = 0L
+                    speedTracker.recordSample(System.currentTimeMillis(), prevTickerBytes)
+                    var lastMetaSavedBytes = prevTickerBytes
 
                     coroutineScope {
                         val tickerJob = launch {
@@ -861,7 +886,40 @@ class ChunkDownloadManager private constructor(
                                 if (now < globalFloodWaitUntilMs.get()) continue
                                 val bytes = activeEntry.currentDownloaded.get()
                                 val target = activeEntry.currentTargetSize.get()
+                                val deltaBytesThisSec = (bytes - prevTickerBytes).coerceAtLeast(0L)
+                                prevTickerBytes = bytes
+
+                                if (activeEntry.hasReceivedNewBytes.get() && !trackerResetDone) {
+                                    trackerResetDone = true
+                                    speedTracker.reset()
+                                }
                                 val smoothedSpeed = speedTracker.recordSample(now, bytes)
+
+                                if (activeEntry.isDownloadingActive.get() && deltaBytesThisSec < LOW_THROUGHPUT_BYTES_PER_SEC) {
+                                    consecutiveLowThroughputSec++
+                                } else {
+                                    consecutiveLowThroughputSec = 0
+                                }
+
+                                if (consecutiveLowThroughputSec >= TRUE_STALL_SECONDS &&
+                                    (now - lastRecoveryAtMs) >= RECOVERY_COOLDOWN_MS
+                                ) {
+                                    consecutiveLowThroughputSec = 0
+                                    lastRecoveryAtMs = now
+                                    manager.wakeNetworkTransport()
+                                    val nudgeFid = activeEntry.activeFileId.get()
+                                    scope.launch {
+                                        val res = manager.sendRequest(
+                                            TdApi.DownloadFile(nudgeFid, DOWNLOAD_PRIORITY, 0L, 0L, false)
+                                        )
+                                        res.exceptionOrNull()?.let { err ->
+                                            if (err is TdException && err.code == 429) {
+                                                val waitSec = parseFloodWaitSeconds(err.message) ?: 5L
+                                                triggerGlobalFloodWait(waitSec)
+                                            }
+                                        }
+                                    }
+                                }
 
                                 if (bytes - lastMetaSavedBytes >= META_CHECKPOINT_INTERVAL_BYTES) {
                                     writeMeta(
@@ -876,13 +934,19 @@ class ChunkDownloadManager private constructor(
                                     lastMetaSavedBytes = bytes
                                 }
 
+                                val liveLabel = when {
+                                    bytes == 0L -> manager.connectionStateText.value
+                                    seededBytes > 0L && !activeEntry.hasReceivedNewBytes.get() -> "Resuming..."
+                                    else -> null
+                                }
+
                                 updateTask(key, initialItem) {
                                     it.copy(
                                         status = DownloadStatus.Downloading,
                                         downloadedBytes = bytes,
                                         totalBytes = if (target > 0L) target else it.totalBytes,
                                         speedBytesPerSec = smoothedSpeed,
-                                        statusLabel = if (bytes == 0L) manager.connectionStateText.value else null
+                                        statusLabel = liveLabel
                                     )
                                 }
                             }
@@ -1259,6 +1323,14 @@ class ChunkDownloadManager private constructor(
         private var firstSampleTimeMs: Long? = null
         private var firstSampleBytes: Long = 0L
 
+        fun reset() {
+            samples.clear()
+            smoothedSpeedBytesPerSec = 0.0
+            lastEmittedSpeedBytesPerSec = 0L
+            firstSampleTimeMs = null
+            firstSampleBytes = 0L
+        }
+
         fun recordSample(timestampMs: Long, cumulativeVerifiedBytes: Long): Long {
             if (firstSampleTimeMs == null) {
                 firstSampleTimeMs = timestampMs
@@ -1411,6 +1483,9 @@ class ChunkDownloadManager private constructor(
         private const val SPEED_DEADBAND_BYTES_PER_SEC = 157_286L // 0.15 MB/s deadband
         private const val MIN_SPEED_ELAPSED_MS = 900L
         private const val MIN_SPEED_GROWTH_BYTES = 16_384L // 16 KB
+        private const val LOW_THROUGHPUT_BYTES_PER_SEC = 153_600L // 150 KB/s
+        private const val TRUE_STALL_SECONDS = 15
+        private const val RECOVERY_COOLDOWN_MS = 30_000L
         internal const val MAX_DISPLAY_SPEED_BYTES_PER_SEC = 150L * 1024L * 1024L // 150 MB/s cap
         private const val SPEED_SAMPLE_INTERVAL_MS = TICKER_INTERVAL_MS
         private const val EMA_WINDOW_SECONDS = 3.0

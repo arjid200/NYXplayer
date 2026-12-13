@@ -209,6 +209,12 @@ class TdlibManager(context: Context) {
         activeClient.send(TdApi.SetNetworkType(networkType)) { /* no-op */ }
     }
 
+    fun wakeNetworkTransport() {
+        val activeClient = client ?: return
+        activeClient.send(TdApi.SetNetworkType(TdApi.NetworkTypeWiFi())) { /* no-op */ }
+        activeClient.send(TdApi.GetCurrentState()) { /* no-op */ }
+    }
+
     fun acquireHighPerfDownloadLocks() {
         if (downloadLockCount.getAndIncrement() == 0) {
             runCatching {
@@ -660,6 +666,9 @@ class TdlibManager(context: Context) {
             is TdApi.AuthorizationStateReady -> {
                 _connectionState.value = ConnectionState.Connected
                 sendNetworkType(TdApi.NetworkTypeWiFi())
+                activeClient.send(
+                    TdApi.SetOption("prefer_ipv6", TdApi.OptionValueBoolean(false))
+                ) { /* no-op */ }
                 activeClient.send(
                     TdApi.SetOption("use_storage_optimizer", TdApi.OptionValueBoolean(false))
                 ) { /* no-op */ }

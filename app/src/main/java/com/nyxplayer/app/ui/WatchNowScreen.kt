@@ -1301,7 +1301,7 @@ private fun ActivePosterSpeedBadge(
                 is DownloadStatus.Paused -> "Paused"
                 is DownloadStatus.Reconnecting -> "Reconnecting..."
                 is DownloadStatus.SavingToFolder -> "Saving..."
-                else -> if (taskState.downloadedBytes == 0L && !taskState.statusLabel.isNullOrBlank()) {
+                else -> if (!taskState.statusLabel.isNullOrBlank()) {
                     taskState.statusLabel
                 } else {
                     String.format(Locale.US, "%.1f MB/s", speedMb)

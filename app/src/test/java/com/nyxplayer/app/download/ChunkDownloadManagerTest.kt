@@ -293,6 +293,12 @@ class ChunkDownloadManagerTest {
         // Small wobble (< 0.15 MB/s change) must be held steady by deadband filter
         val afterSmallWobble = tracker.recordSample(13_000L, 51_500_000L)
         assertEquals(lastSpeed, afterSmallWobble)
+
+        // Reset clears old paused timestamps so next resume starts clean
+        tracker.reset()
+        assertEquals(0L, tracker.recordSample(100_000L, 51_500_000L))
+        val resumedSpeed = tracker.recordSample(101_000L, 56_500_000L)
+        assertEquals(5_000_000L, resumedSpeed)
     }
 
     @Test

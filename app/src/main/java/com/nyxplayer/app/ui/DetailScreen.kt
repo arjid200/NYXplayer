@@ -866,8 +866,12 @@ private fun AppleTvDownloadActionPill(
                 is DownloadStatus.Reconnecting -> "$pct% • Reconnecting..."
                 is DownloadStatus.SavingToFolder -> "Saving to Folder..."
                 is DownloadStatus.FloodWait -> "Rate Limited"
-                else -> if ((taskState?.downloadedBytes ?: 0L) == 0L && !taskState?.statusLabel.isNullOrBlank()) {
-                    taskState?.statusLabel ?: "Connecting..."
+                else -> if (!taskState?.statusLabel.isNullOrBlank()) {
+                    if ((taskState?.downloadedBytes ?: 0L) == 0L) {
+                        taskState?.statusLabel ?: "Connecting..."
+                    } else {
+                        "$pct% • ${taskState?.statusLabel}"
+                    }
                 } else {
                     String.format(Locale.US, "%d%% • %.1f MB/s", pct, speedMb)
                 }
