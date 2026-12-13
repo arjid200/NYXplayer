@@ -57,7 +57,7 @@ class StreamCacheManager(
             if (shouldAutoPurgeStream(ratio, isDownloaded, autoClearEnabled) &&
                 !isActiveDownload(item.itemKey)
             ) {
-                purgeTdlibFile(activeFileId, item.fileId)
+                purgeTdlibFile(activeFileId, item.fileId, item.uniqueFileId)
             }
         } else if (ratio >= CONTINUE_WATCHING_MIN_RATIO) {
             playbackPositionStore.saveProgress(item, positionMs, durationMs)
@@ -117,11 +117,30 @@ class StreamCacheManager(
         computeTemporaryCacheBytes()
     }
 
-    private suspend fun purgeTdlibFile(activeFileId: Int, fallbackFileId: Int) {
+    private suspend fun purgeTdlibFile(
+        activeFileId: Int,
+        fallbackFileId: Int,
+        uniqueFileId: String = ""
+    ) {
         withContext(Dispatchers.IO) {
-            val ids = listOf(activeFileId, fallbackFileId).filter { it > 0 }.distinct()
+            val activeDownloads = chunkDownloadManager.downloads.value.values.filter {
+                isProtectedDownloadStatus(it.status)
+            }
+            val protectedIds = activeDownloads.map { it.item.fileId }.toSet()
+            val protectedUniqueIds = activeDownloads
+                .mapNotNull { it.item.uniqueFileId.takeIf(String::isNotBlank) }
+                .toSet()
+            if (uniqueFileId.isNotBlank() && uniqueFileId in protectedUniqueIds) {
+                return@withContext
+            }
+
+            val ids = listOf(activeFileId, fallbackFileId)
+                .filter { it > 0 && it !in protectedIds }
+                .distinct()
             for (fid in ids) {
                 val fileInfo = tdlibManager.sendRequest(TdApi.GetFile(fid)).getOrNull()
+                val remoteUid = fileInfo?.remote?.uniqueId.orEmpty()
+                if (remoteUid.isNotBlank() && remoteUid in protectedUniqueIds) continue
                 val path = fileInfo?.local?.path
                 tdlibManager.sendRequest(TdApi.CancelDownloadFile(fid, false))
                 tdlibManager.sendRequest(TdApi.DeleteFile(fid))

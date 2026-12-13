@@ -480,6 +480,7 @@ class ChunkDownloadManager private constructor(
 
         manager.acquireHighPerfDownloadLocks()
         try {
+            manager.ensureReadyForDownload(timeoutMs = 10_000L)
             val resolvedFid = manager.resolveActiveFileId(initialItem)
             if (resolvedFid > 0) {
                 currentFileId.set(resolvedFid)
@@ -492,14 +493,9 @@ class ChunkDownloadManager private constructor(
                 awaitGlobalFloodWaitIfNeeded(key, initialItem)
 
                 val fid = currentFileId.get()
-                val startOffset = alignToWindow(currentOffset.get())
-                val initialTriggerLimit = if (expectedSize > 0L) {
-                    min(PART_SIZE, (expectedSize - startOffset).coerceAtLeast(1L))
-                } else {
-                    0L
-                }
+                val startOffset = currentOffset.get().coerceAtLeast(0L)
                 val triggerResult = manager.sendRequest(
-                    TdApi.DownloadFile(fid, DOWNLOAD_PRIORITY, startOffset, initialTriggerLimit, false)
+                    TdApi.DownloadFile(fid, DOWNLOAD_PRIORITY, startOffset, 0L, false)
                 )
 
                 if (triggerResult.isFailure) {
@@ -517,13 +513,14 @@ class ChunkDownloadManager private constructor(
                                 val refreshed = manager.refreshFileReference(
                                     initialItem.chatId,
                                     initialItem.messageId
-                                ) ?: manager.resolveActiveFileId(initialItem)
+                                ) ?: manager.resolveActiveFileId(initialItem, forceRefresh = true)
                                 if (refreshed > 0) {
                                     currentFileId.set(refreshed)
                                     continue
                                 }
                             }
                         }
+                        throw IllegalStateException("TDLib ${throwable.code}: ${throwable.message}")
                     }
                     throw throwable
                 }
@@ -533,19 +530,15 @@ class ChunkDownloadManager private constructor(
                         ?: initialFile.expectedSize.takeIf { it > 0L }
                         ?: 0L
                 }
-                if (expectedSize <= 0L) {
-                    error("Cannot download file with unknown size (0 bytes)")
-                }
 
-                if (isFileVerifiedCompleted(initialFile, expectedSize)) {
+                if (expectedSize > 0L && isFileVerifiedCompleted(initialFile, expectedSize)) {
                     completedFile = initialFile
                     break
                 } else if (initialFile.local?.isDownloadingCompleted == true) {
                     val existingPrefix = computeContiguousPrefixBytes(initialFile, expectedSize)
                     val localFile = initialFile.local?.path?.takeIf { it.isNotBlank() }?.let(::File)
                     val nonZeroHeader = localFile != null && hasNonZeroHeader(localFile)
-                    if (existingPrefix in 1L until expectedSize && nonZeroHeader) {
-                        // Incomplete contiguous prefix despite flag: continue downloading from downloadedPrefixSize
+                    if (expectedSize > 0L && existingPrefix in 1L until expectedSize && nonZeroHeader) {
                         currentOffset.set(existingPrefix)
                         manager.sendRequest(
                             TdApi.DownloadFile(fid, DOWNLOAD_PRIORITY, existingPrefix, 0L, false)
@@ -564,60 +557,12 @@ class ChunkDownloadManager private constructor(
                     computeContiguousPrefixBytes(initialFile, expectedSize)
                 )
                 currentOffset.set(baselineBytes)
-                val dispatchedOffsets = ConcurrentHashMap.newKeySet<Long>().apply {
-                    if (initialTriggerLimit > 0L) add(startOffset)
-                }
-                val finalizedTriggered = AtomicBoolean(false)
                 val speedTracker = SlidingWindowSpeedTracker(
                     windowMs = SPEED_WINDOW_MS,
                     alpha = SPEED_EMA_ALPHA
                 )
                 speedTracker.recordSample(System.currentTimeMillis(), baselineBytes)
                 var lastMetaSavedBytes = baselineBytes
-
-                fun dispatchMissingPipelineWindows(prefixBytes: Long, activeFid: Int) {
-                    if (System.currentTimeMillis() < globalFloodWaitUntilMs.get()) return
-                    if (expectedSize <= 0L) return
-                    val alignedFloor = alignToWindow(prefixBytes)
-                    dispatchedOffsets.removeIf { it < alignedFloor }
-                    val toDispatch = buildPipelineWindows(
-                        verifiedPrefixBytes = prefixBytes,
-                        totalSize = expectedSize,
-                        dispatchedOffsets = dispatchedOffsets,
-                        concurrency = PIPELINE_CONCURRENCY
-                    )
-                    for ((window, priority) in toDispatch) {
-                        if (dispatchedOffsets.add(window.offset)) {
-                            scope.launch {
-                                val res = manager.sendRequest(
-                                    TdApi.DownloadFile(
-                                        activeFid,
-                                        priority,
-                                        window.offset,
-                                        window.limit,
-                                        false
-                                    )
-                                )
-                                res.exceptionOrNull()?.let { err ->
-                                    if (err is TdException && err.code == 429) {
-                                        val waitSec = parseFloodWaitSeconds(err.message) ?: 5L
-                                        dispatchedOffsets.remove(window.offset)
-                                        triggerGlobalFloodWait(waitSec)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (prefixBytes >= expectedSize && finalizedTriggered.compareAndSet(false, true)) {
-                        scope.launch {
-                            manager.sendRequest(
-                                TdApi.DownloadFile(activeFid, DOWNLOAD_PRIORITY, 0L, 0L, false)
-                            )
-                        }
-                    }
-                }
-
-                dispatchMissingPipelineWindows(baselineBytes, fid)
 
                 coroutineScope {
                     val tickerJob = launch {
@@ -632,7 +577,7 @@ class ChunkDownloadManager private constructor(
                                 writeMeta(
                                     metaFile,
                                     DownloadMeta(
-                                        fileSize = initialItem.fileSize,
+                                        fileSize = expectedSize,
                                         fileName = initialItem.fileName,
                                         mimeType = initialItem.mimeType,
                                         downloadedBytes = verifiedBytes
@@ -645,6 +590,7 @@ class ChunkDownloadManager private constructor(
                                 it.copy(
                                     status = DownloadStatus.Downloading,
                                     downloadedBytes = verifiedBytes,
+                                    totalBytes = if (expectedSize > 0L) expectedSize else it.totalBytes,
                                     speedBytesPerSec = smoothedSpeed
                                 )
                             }
@@ -665,20 +611,20 @@ class ChunkDownloadManager private constructor(
                                 }
                                 val oldFid = currentFileId.get()
                                 manager.sendRequest(TdApi.CancelDownloadFile(oldFid, false))
-                                val refreshed = manager.resolveActiveFileId(initialItem)
+                                val refreshed = manager.resolveActiveFileId(initialItem, forceRefresh = true)
                                 if (refreshed > 0) {
                                     currentFileId.set(refreshed)
                                 }
-                                dispatchedOffsets.clear()
-                                finalizedTriggered.set(false)
                                 val activeFid = currentFileId.get()
                                 val resumePrefix = currentOffset.get()
-                                if (initialItem.fileSize > 0L) {
-                                    dispatchMissingPipelineWindows(resumePrefix, activeFid)
-                                } else {
-                                    manager.sendRequest(
-                                        TdApi.DownloadFile(activeFid, DOWNLOAD_PRIORITY, resumePrefix, 0L, false)
-                                    )
+                                val retryRes = manager.sendRequest(
+                                    TdApi.DownloadFile(activeFid, DOWNLOAD_PRIORITY, resumePrefix, 0L, false)
+                                )
+                                retryRes.exceptionOrNull()?.let { err ->
+                                    if (err is TdException && err.code == 429) {
+                                        val waitSec = parseFloodWaitSeconds(err.message) ?: 5L
+                                        triggerGlobalFloodWait(waitSec)
+                                    }
                                 }
                                 lastProgressAtMs.set(System.currentTimeMillis())
                             }
@@ -689,13 +635,18 @@ class ChunkDownloadManager private constructor(
                         completedFile = manager.fileUpdates
                             .filter { it.id == currentFileId.get() }
                             .filter { file ->
-                                val downloaded = computeContiguousPrefixBytes(file, expectedSize)
+                                val dynamicSize = if (file.size > 0L) file.size else file.expectedSize
+                                if (expectedSize <= 0L && dynamicSize > 0L) {
+                                    expectedSize = dynamicSize
+                                }
+                                val targetSize = if (expectedSize > 0L) expectedSize else dynamicSize
+
+                                val downloaded = computeContiguousPrefixBytes(file, targetSize)
                                 val prev = currentOffset.get()
                                 val verifiedPrefix = maxOf(prev, downloaded)
                                 if (verifiedPrefix > prev) {
                                     currentOffset.set(verifiedPrefix)
                                     lastProgressAtMs.set(System.currentTimeMillis())
-                                    dispatchMissingPipelineWindows(verifiedPrefix, file.id)
                                 }
 
                                 val localInfo = file.local
@@ -718,10 +669,27 @@ class ChunkDownloadManager private constructor(
                                     }
                                 }
 
-                                if (localInfo?.isDownloadingCompleted == true &&
-                                    !isFileVerifiedCompleted(file, expectedSize)
+                                if (localInfo != null &&
+                                    !localInfo.isDownloadingActive &&
+                                    !localInfo.isDownloadingCompleted &&
+                                    System.currentTimeMillis() >= globalFloodWaitUntilMs.get()
                                 ) {
-                                    // Do not trust premature completion; resume strictly from downloadedPrefixSize
+                                    scope.launch {
+                                        manager.sendRequest(
+                                            TdApi.DownloadFile(
+                                                file.id,
+                                                DOWNLOAD_PRIORITY,
+                                                verifiedPrefix,
+                                                0L,
+                                                false
+                                            )
+                                        )
+                                    }
+                                }
+
+                                if (localInfo?.isDownloadingCompleted == true &&
+                                    (targetSize <= 0L || !isFileVerifiedCompleted(file, targetSize))
+                                ) {
                                     scope.launch {
                                         manager.sendRequest(
                                             TdApi.DownloadFile(
@@ -735,7 +703,7 @@ class ChunkDownloadManager private constructor(
                                     }
                                     false
                                 } else {
-                                    isFileVerifiedCompleted(file, expectedSize)
+                                    targetSize > 0L && isFileVerifiedCompleted(file, targetSize)
                                 }
                             }
                             .first()
@@ -835,9 +803,9 @@ class ChunkDownloadManager private constructor(
 
     private fun computeContiguousPrefixBytes(file: TdApi.File, expectedSize: Long): Long {
         val local = file.local ?: return 0L
-        if (expectedSize <= 0L) return 0L
         if (local.downloadOffset != 0L) return 0L
-        return local.downloadedPrefixSize.coerceIn(0L, expectedSize)
+        val prefix = local.downloadedPrefixSize.coerceAtLeast(0L)
+        return if (expectedSize > 0L) prefix.coerceAtMost(expectedSize) else prefix
     }
 
     private fun triggerGlobalFloodWait(waitSeconds: Long) {

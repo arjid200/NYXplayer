@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -224,6 +225,23 @@ class TdlibManager(context: Context) {
                 }
             }
         }
+    }
+
+    suspend fun ensureReadyForDownload(timeoutMs: Long = 10_000L): Boolean {
+        val ready = if (_connectionState.value is ConnectionState.Connected) {
+            true
+        } else {
+            withTimeoutOrNull(timeoutMs) {
+                _connectionState.first { it is ConnectionState.Connected }
+                true
+            } ?: false
+        }
+        if (ready) {
+            sendNetworkType(TdApi.NetworkTypeWiFi())
+        } else {
+            sendCurrentNetworkType()
+        }
+        return ready
     }
 
     private fun resolveCapabilitiesToTdNetworkType(
