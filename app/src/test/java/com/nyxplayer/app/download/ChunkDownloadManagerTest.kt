@@ -1,5 +1,6 @@
 package com.nyxplayer.app.download
 
+import com.nyxplayer.app.data.CatalogCacheRepository
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -292,5 +293,86 @@ class ChunkDownloadManagerTest {
         // Sudden 0-byte pause tick for 250ms shouldn't drop speed to 0 immediately
         val afterBriefPause = tracker.recordSample(17 * 250L, 16_000_000L)
         assertTrue("Expected rolling 4s window + EMA to resist sudden drop: $afterBriefPause", afterBriefPause > 3_500_000L)
+    }
+
+    @Test
+    fun `slidingWindowSpeedTracker enforces 1s warmup and 150MBps ceiling`() {
+        val tracker = ChunkDownloadManager.SlidingWindowSpeedTracker()
+        assertEquals(0L, tracker.recordSample(0L, 0L))
+        // Before 1,000 ms elapsed, speed must remain 0L even if bytes jump
+        assertEquals(0L, tracker.recordSample(500L, 500_000_000L))
+        assertEquals(0L, tracker.recordSample(750L, 800_000_000L))
+
+        // After 1,000 ms elapsed with massive burst, speed is capped at 150 MB/s
+        val capped = tracker.recordSample(1_000L, 1_000_000_000L)
+        assertEquals(ChunkDownloadManager.MAX_DISPLAY_SPEED_BYTES_PER_SEC, capped)
+    }
+
+    @Test
+    fun `isFileVerifiedCompleted rejects incomplete prefix and all-zero header`() {
+        assertFalse(
+            ChunkDownloadManager.isFileVerifiedCompleted(
+                isDownloadingCompleted = true,
+                localPath = "/cache/sparse.mkv",
+                fileExists = true,
+                fileLength = 800_000_000L,
+                expectedSize = 800_000_000L,
+                tdFileSize = 800_000_000L,
+                downloadedPrefixSize = 262_144L,
+                hasNonZeroHeader = true
+            )
+        )
+        assertFalse(
+            ChunkDownloadManager.isFileVerifiedCompleted(
+                isDownloadingCompleted = true,
+                localPath = "/cache/zeros.mkv",
+                fileExists = true,
+                fileLength = 800_000_000L,
+                expectedSize = 800_000_000L,
+                tdFileSize = 800_000_000L,
+                downloadedPrefixSize = 800_000_000L,
+                hasNonZeroHeader = false
+            )
+        )
+    }
+
+    @Test
+    fun `validatePersistedDownloads clears missing or undersized localSavedUri`() {
+        val valid = ForwardedMediaItem(
+            chatId = 1L,
+            messageId = 1L,
+            fileId = 1,
+            fileName = "Valid.mkv",
+            mimeType = "video/x-matroska",
+            fileSize = 500_000L,
+            receivedAtEpochSec = 100,
+            senderUserId = 42L,
+            localSavedUri = "content://downloads/valid"
+        )
+        val missing = valid.copy(
+            messageId = 2L,
+            fileName = "Missing.mkv",
+            localSavedUri = "content://downloads/missing"
+        )
+        val undersized = valid.copy(
+            messageId = 3L,
+            fileName = "Undersized.mkv",
+            localSavedUri = "content://downloads/undersized"
+        )
+
+        val (cleaned, changed) = CatalogCacheRepository.validatePersistedDownloads(
+            listOf(valid, missing, undersized)
+        ) { uri ->
+            when (uri) {
+                "content://downloads/valid" -> 500_000L
+                "content://downloads/undersized" -> 1024L
+                else -> null
+            }
+        }
+
+        assertTrue(changed)
+        assertEquals("content://downloads/valid", cleaned[0].localSavedUri)
+        assertEquals(null, cleaned[1].localSavedUri)
+        assertEquals(null, cleaned[2].localSavedUri)
     }
 }

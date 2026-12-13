@@ -484,6 +484,7 @@ class ChunkDownloadManager private constructor(
             if (resolvedFid > 0) {
                 currentFileId.set(resolvedFid)
             }
+            var expectedSize = initialItem.fileSize
             var completedFile: TdApi.File? = null
             var earlyHeaderVerified = false
 
@@ -492,8 +493,8 @@ class ChunkDownloadManager private constructor(
 
                 val fid = currentFileId.get()
                 val startOffset = alignToWindow(currentOffset.get())
-                val initialTriggerLimit = if (initialItem.fileSize > 0L) {
-                    min(PART_SIZE, (initialItem.fileSize - startOffset).coerceAtLeast(1L))
+                val initialTriggerLimit = if (expectedSize > 0L) {
+                    min(PART_SIZE, (expectedSize - startOffset).coerceAtLeast(1L))
                 } else {
                     0L
                 }
@@ -527,21 +528,40 @@ class ChunkDownloadManager private constructor(
                     throw throwable
                 }
                 val initialFile = triggerResult.getOrThrow()
+                if (expectedSize <= 0L) {
+                    expectedSize = initialFile.size.takeIf { it > 0L }
+                        ?: initialFile.expectedSize.takeIf { it > 0L }
+                        ?: 0L
+                }
+                if (expectedSize <= 0L) {
+                    error("Cannot download file with unknown size (0 bytes)")
+                }
 
-                if (isFileVerifiedCompleted(initialFile, initialItem.fileSize)) {
+                if (isFileVerifiedCompleted(initialFile, expectedSize)) {
                     completedFile = initialFile
                     break
                 } else if (initialFile.local?.isDownloadingCompleted == true) {
-                    // Stale TDLib cache entry (missing or smaller than expected size): purge and re-download from 0
-                    manager.sendRequest(TdApi.DeleteFile(fid))
-                    metaFile.delete()
-                    currentOffset.set(0L)
-                    continue
+                    val existingPrefix = computeContiguousPrefixBytes(initialFile, expectedSize)
+                    val localFile = initialFile.local?.path?.takeIf { it.isNotBlank() }?.let(::File)
+                    val nonZeroHeader = localFile != null && hasNonZeroHeader(localFile)
+                    if (existingPrefix in 1L until expectedSize && nonZeroHeader) {
+                        // Incomplete contiguous prefix despite flag: continue downloading from downloadedPrefixSize
+                        currentOffset.set(existingPrefix)
+                        manager.sendRequest(
+                            TdApi.DownloadFile(fid, DOWNLOAD_PRIORITY, existingPrefix, 0L, false)
+                        )
+                    } else {
+                        // Stale/zero-filled TDLib cache entry: purge and re-download from 0
+                        manager.sendRequest(TdApi.DeleteFile(fid))
+                        metaFile.delete()
+                        currentOffset.set(0L)
+                        continue
+                    }
                 }
 
                 val baselineBytes = maxOf(
                     currentOffset.get(),
-                    computeReportedDownloadedBytes(initialFile, initialItem.fileSize)
+                    computeContiguousPrefixBytes(initialFile, expectedSize)
                 )
                 currentOffset.set(baselineBytes)
                 val dispatchedOffsets = ConcurrentHashMap.newKeySet<Long>().apply {
@@ -557,12 +577,12 @@ class ChunkDownloadManager private constructor(
 
                 fun dispatchMissingPipelineWindows(prefixBytes: Long, activeFid: Int) {
                     if (System.currentTimeMillis() < globalFloodWaitUntilMs.get()) return
-                    if (initialItem.fileSize <= 0L) return
+                    if (expectedSize <= 0L) return
                     val alignedFloor = alignToWindow(prefixBytes)
                     dispatchedOffsets.removeIf { it < alignedFloor }
                     val toDispatch = buildPipelineWindows(
                         verifiedPrefixBytes = prefixBytes,
-                        totalSize = initialItem.fileSize,
+                        totalSize = expectedSize,
                         dispatchedOffsets = dispatchedOffsets,
                         concurrency = PIPELINE_CONCURRENCY
                     )
@@ -588,7 +608,7 @@ class ChunkDownloadManager private constructor(
                             }
                         }
                     }
-                    if (prefixBytes >= initialItem.fileSize && finalizedTriggered.compareAndSet(false, true)) {
+                    if (prefixBytes >= expectedSize && finalizedTriggered.compareAndSet(false, true)) {
                         scope.launch {
                             manager.sendRequest(
                                 TdApi.DownloadFile(activeFid, DOWNLOAD_PRIORITY, 0L, 0L, false)
@@ -669,12 +689,13 @@ class ChunkDownloadManager private constructor(
                         completedFile = manager.fileUpdates
                             .filter { it.id == currentFileId.get() }
                             .filter { file ->
-                                val downloaded = computeReportedDownloadedBytes(file, initialItem.fileSize)
+                                val downloaded = computeContiguousPrefixBytes(file, expectedSize)
                                 val prev = currentOffset.get()
-                                if (downloaded > prev) {
-                                    currentOffset.set(downloaded)
+                                val verifiedPrefix = maxOf(prev, downloaded)
+                                if (verifiedPrefix > prev) {
+                                    currentOffset.set(verifiedPrefix)
                                     lastProgressAtMs.set(System.currentTimeMillis())
-                                    dispatchMissingPipelineWindows(downloaded, file.id)
+                                    dispatchMissingPipelineWindows(verifiedPrefix, file.id)
                                 }
 
                                 val localInfo = file.local
@@ -697,7 +718,25 @@ class ChunkDownloadManager private constructor(
                                     }
                                 }
 
-                                isFileVerifiedCompleted(file, initialItem.fileSize)
+                                if (localInfo?.isDownloadingCompleted == true &&
+                                    !isFileVerifiedCompleted(file, expectedSize)
+                                ) {
+                                    // Do not trust premature completion; resume strictly from downloadedPrefixSize
+                                    scope.launch {
+                                        manager.sendRequest(
+                                            TdApi.DownloadFile(
+                                                file.id,
+                                                DOWNLOAD_PRIORITY,
+                                                verifiedPrefix,
+                                                0L,
+                                                false
+                                            )
+                                        )
+                                    }
+                                    false
+                                } else {
+                                    isFileVerifiedCompleted(file, expectedSize)
+                                }
                             }
                             .first()
                     } finally {
@@ -737,6 +776,9 @@ class ChunkDownloadManager private constructor(
             }
 
             val publishedResult = publishToDownloads(sourceFile, outputName, resolvedMime)
+            if (publishedResult.verifiedBytes != expectedSize) {
+                error("Exported size mismatch: ${publishedResult.verifiedBytes} / $expectedSize bytes")
+            }
             metaFile.delete()
             // Only delete TDLib's internal copy after verifying the public/selected folder copy succeeded
             manager.sendRequest(TdApi.DeleteFile(finalFile.id))
@@ -751,7 +793,8 @@ class ChunkDownloadManager private constructor(
             updateTask(key, initialItem) {
                 it.copy(
                     status = DownloadStatus.Completed(publishedResult.uri.toString()),
-                    downloadedBytes = initialItem.fileSize,
+                    downloadedBytes = expectedSize,
+                    totalBytes = expectedSize,
                     speedBytesPerSec = 0L
                 )
             }
@@ -774,21 +817,27 @@ class ChunkDownloadManager private constructor(
         val path = local.path
         if (!local.isDownloadingCompleted || path.isNullOrBlank()) return false
         val cachedFile = File(path)
+        val exists = cachedFile.exists() && cachedFile.isFile
+        val length = if (exists) cachedFile.length() else 0L
+        val nonZeroHeader = exists && hasNonZeroHeader(cachedFile)
+        val prefixSize = if (local.downloadOffset == 0L) local.downloadedPrefixSize else 0L
         return isFileVerifiedCompleted(
             isDownloadingCompleted = local.isDownloadingCompleted,
             localPath = path,
-            fileExists = cachedFile.exists() && cachedFile.isFile,
-            fileLength = if (cachedFile.exists()) cachedFile.length() else 0L,
+            fileExists = exists,
+            fileLength = length,
             expectedSize = expectedSize,
-            tdFileSize = file.size
+            tdFileSize = file.size,
+            downloadedPrefixSize = prefixSize,
+            hasNonZeroHeader = nonZeroHeader
         )
     }
 
-    private fun computeReportedDownloadedBytes(file: TdApi.File, totalSize: Long): Long {
+    private fun computeContiguousPrefixBytes(file: TdApi.File, expectedSize: Long): Long {
         val local = file.local ?: return 0L
-        if (local.isDownloadingCompleted) return totalSize
-        val prefixEnd = local.downloadOffset + local.downloadedPrefixSize
-        return maxOf(prefixEnd, local.downloadedSize).coerceIn(0L, totalSize)
+        if (expectedSize <= 0L) return 0L
+        if (local.downloadOffset != 0L) return 0L
+        return local.downloadedPrefixSize.coerceIn(0L, expectedSize)
     }
 
     private fun triggerGlobalFloodWait(waitSeconds: Long) {
@@ -1051,43 +1100,68 @@ class ChunkDownloadManager private constructor(
     ) {
         private val samples = ArrayDeque<Pair<Long, Long>>()
         private var smoothedSpeedBytesPerSec: Double = 0.0
+        private var firstSampleTimeMs: Long? = null
+        private var firstSampleBytes: Long = 0L
 
         fun recordSample(timestampMs: Long, cumulativeVerifiedBytes: Long): Long {
+            if (firstSampleTimeMs == null) {
+                firstSampleTimeMs = timestampMs
+                firstSampleBytes = cumulativeVerifiedBytes
+            }
             samples.addLast(timestampMs to cumulativeVerifiedBytes)
             while (samples.size > 2 && timestampMs - samples.first().first > windowMs) {
                 samples.removeFirst()
             }
-            if (samples.size < 2) {
+            val startMs = firstSampleTimeMs ?: timestampMs
+            val totalElapsedMs = timestampMs - startMs
+            val totalGrowthBytes = (cumulativeVerifiedBytes - firstSampleBytes).coerceAtLeast(0L)
+            if (samples.size < 2 || totalElapsedMs < MIN_SPEED_ELAPSED_MS || totalGrowthBytes < MIN_SPEED_GROWTH_BYTES) {
                 return 0L
             }
             val oldest = samples.first()
             val newest = samples.last()
             val dtMs = (newest.first - oldest.first).coerceAtLeast(1L)
             val deltaBytes = (newest.second - oldest.second).coerceAtLeast(0L)
-            val windowRate = (deltaBytes.toDouble() * 1000.0) / dtMs.toDouble()
+            val windowRate = ((deltaBytes.toDouble() * 1000.0) / dtMs.toDouble())
+                .coerceAtMost(MAX_DISPLAY_SPEED_BYTES_PER_SEC.toDouble())
             smoothedSpeedBytesPerSec = if (smoothedSpeedBytesPerSec <= 0.0) {
                 windowRate
             } else {
                 alpha * windowRate + (1.0 - alpha) * smoothedSpeedBytesPerSec
             }
-            return smoothedSpeedBytesPerSec.toLong().coerceAtLeast(0L)
+            return smoothedSpeedBytesPerSec.toLong().coerceIn(0L, MAX_DISPLAY_SPEED_BYTES_PER_SEC)
         }
     }
 
     companion object {
+        internal fun hasNonZeroHeader(file: File): Boolean {
+            if (!file.exists() || !file.isFile || file.length() < 16L) return false
+            return runCatching {
+                val buf = ByteArray(16)
+                FileInputStream(file).use { input ->
+                    val read = input.read(buf)
+                    read >= 16 && buf.any { it != 0.toByte() }
+                }
+            }.getOrDefault(false)
+        }
+
         internal fun isFileVerifiedCompleted(
             isDownloadingCompleted: Boolean,
             localPath: String?,
             fileExists: Boolean,
             fileLength: Long,
             expectedSize: Long,
-            tdFileSize: Long
+            tdFileSize: Long,
+            downloadedPrefixSize: Long = expectedSize,
+            hasNonZeroHeader: Boolean = true
         ): Boolean {
-            if (!isDownloadingCompleted || localPath.isNullOrBlank() || !fileExists) {
+            if (!isDownloadingCompleted || localPath.isNullOrBlank() || !fileExists || !hasNonZeroHeader) {
                 return false
             }
             val targetSize = if (expectedSize > 0L) expectedSize else tdFileSize
-            return targetSize > 0L && fileLength >= targetSize
+            return targetSize > 0L &&
+                downloadedPrefixSize >= targetSize &&
+                fileLength == targetSize
         }
 
         internal fun exportStreamAndVerify(
@@ -1137,6 +1211,9 @@ class ChunkDownloadManager private constructor(
         private const val TICKER_INTERVAL_MS = 250L
         private const val SPEED_WINDOW_MS = 4_000L
         private const val SPEED_EMA_ALPHA = 0.25
+        private const val MIN_SPEED_ELAPSED_MS = 1_000L
+        private const val MIN_SPEED_GROWTH_BYTES = 65_536L // 64 KB
+        internal const val MAX_DISPLAY_SPEED_BYTES_PER_SEC = 150L * 1024L * 1024L // 150 MB/s cap
         private const val SPEED_SAMPLE_INTERVAL_MS = TICKER_INTERVAL_MS
         private const val EMA_WINDOW_SECONDS = 3.0
         private const val EMA_ALPHA = 0.3

@@ -149,8 +149,15 @@ class TdlibManager(context: Context) {
         scope.launch {
             val persisted = catalogCache.loadItems()
             if (persisted.isNotEmpty()) {
+                val (validated, changed) = CatalogCacheRepository.validatePersistedDownloads(
+                    appContext,
+                    persisted
+                )
+                if (changed) {
+                    catalogCache.saveItems(validated)
+                }
                 _mediaItems.update { current ->
-                    mergeMediaItems(persisted, current)
+                    mergeMediaItems(validated, current)
                 }
             }
         }

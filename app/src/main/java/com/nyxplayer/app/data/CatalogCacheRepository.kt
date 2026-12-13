@@ -1,6 +1,8 @@
 package com.nyxplayer.app.data
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.media.ParsedMediaKind
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
@@ -207,6 +209,65 @@ class CatalogCacheRepository(
 
     companion object {
         private const val CACHE_FILE_NAME = "nyx_catalog_cache.properties"
+
+        fun validatePersistedDownloads(
+            context: Context,
+            items: List<ForwardedMediaItem>
+        ): Pair<List<ForwardedMediaItem>, Boolean> {
+            return validatePersistedDownloads(items) { uriString ->
+                queryLocalUriSize(context, uriString)
+            }
+        }
+
+        internal fun validatePersistedDownloads(
+            items: List<ForwardedMediaItem>,
+            queryUriSize: (String) -> Long?
+        ): Pair<List<ForwardedMediaItem>, Boolean> {
+            var changed = false
+            val validated = items.map { item ->
+                val saved = item.localSavedUri
+                if (saved.isNullOrBlank()) {
+                    item
+                } else {
+                    val actualSize = queryUriSize(saved)
+                    val isValid = actualSize != null &&
+                        actualSize > 0L &&
+                        (item.fileSize <= 0L || actualSize >= item.fileSize)
+                    if (isValid) {
+                        item
+                    } else {
+                        changed = true
+                        item.copy(localSavedUri = null)
+                    }
+                }
+            }
+            return validated to changed
+        }
+
+        private fun queryLocalUriSize(context: Context, uriString: String): Long? {
+            return runCatching {
+                val uri = Uri.parse(uriString)
+                if (uri.scheme.equals("file", ignoreCase = true)) {
+                    val f = uri.path?.let(::File) ?: return@runCatching null
+                    if (f.exists() && f.isFile) f.length() else null
+                } else {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else null
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }.getOrNull()
+        }
 
         internal fun fallbackContentKey(item: ForwardedMediaItem): String {
             return when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
