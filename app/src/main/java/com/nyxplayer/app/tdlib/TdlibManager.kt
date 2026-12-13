@@ -357,7 +357,7 @@ class TdlibManager(context: Context) {
         }
     }
 
-    suspend fun resolveActiveFileId(item: ForwardedMediaItem, forceRefresh: Boolean = false): Int {
+    suspend fun resolveActiveFile(item: ForwardedMediaItem, forceRefresh: Boolean = false): TdApi.File? {
         if (!forceRefresh && item.remoteFileId.isNotBlank()) {
             val remoteResult = sendRequest(TdApi.GetRemoteFile(item.remoteFileId, null)).getOrNull()
             if (remoteResult != null && remoteResult.id > 0) {
@@ -376,10 +376,15 @@ class TdlibManager(context: Context) {
                         }
                     }
                 }
-                return remoteResult.id
+                return remoteResult
             }
         }
-        return refreshFileReference(item.chatId, item.messageId) ?: item.fileId
+        val refreshedId = refreshFileReference(item.chatId, item.messageId) ?: item.fileId
+        return if (refreshedId > 0) sendRequest(TdApi.GetFile(refreshedId)).getOrNull() else null
+    }
+
+    suspend fun resolveActiveFileId(item: ForwardedMediaItem, forceRefresh: Boolean = false): Int {
+        return resolveActiveFile(item, forceRefresh)?.id ?: item.fileId
     }
 
     suspend fun refreshFileReference(chatId: Long, messageId: Long): Int? {

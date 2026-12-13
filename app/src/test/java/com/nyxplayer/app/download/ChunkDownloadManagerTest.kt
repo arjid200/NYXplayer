@@ -393,4 +393,24 @@ class ChunkDownloadManagerTest {
             )
         )
     }
+
+    @Test
+    fun `seedResumeProgressBytes preserves highest checkpoint and never resets to 0`() {
+        assertEquals(
+            170_000_000L,
+            ChunkDownloadManager.seedResumeProgressBytes(
+                metaDownloadedBytes = 170_000_000L,
+                prefixSize = 0L,
+                downloadedSize = 0L
+            )
+        )
+        assertEquals(
+            240_000_000L,
+            ChunkDownloadManager.seedResumeProgressBytes(
+                metaDownloadedBytes = 170_000_000L,
+                prefixSize = 240_000_000L,
+                downloadedSize = 240_000_000L
+            )
+        )
+    }
 }
