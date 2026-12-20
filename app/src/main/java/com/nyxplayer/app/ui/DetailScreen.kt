@@ -13,10 +13,13 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Velocity
-import com.nyxplayer.app.ui.theme.liquidBackdropBlur
+import com.nyxplayer.app.ui.theme.frostedBackdropBlur
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.util.lerp as lerpFloat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -59,7 +62,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,7 +91,7 @@ import com.nyxplayer.app.media.SeriesFolder
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.ui.theme.AppleTvColors
 import com.nyxplayer.app.ui.theme.NyxTextStyles
-import com.nyxplayer.app.ui.theme.liquidGlass
+import com.nyxplayer.app.ui.theme.frostedGlass
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,6 +105,7 @@ fun DetailScreen(
     onBack: () -> Unit,
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
     onPauseDownload: (String) -> Unit,
+    onCancelDownload: (String) -> Unit = {},
     onEnqueueBatch: (List<ForwardedMediaItem>) -> Unit,
     onPauseQueue: () -> Unit,
     onCancelQueue: () -> Unit,
@@ -134,6 +140,35 @@ fun DetailScreen(
     val activeSeriesSeason = seriesEntry?.seasons?.getOrNull(
         selectedSeasonIndex.coerceIn(0, (seriesEntry.seasons.size - 1).coerceAtLeast(0))
     )
+
+    val preWarmContext = androidx.compose.ui.platform.LocalContext.current
+    val preWarmItem = remember(entry, activeSeriesSeason) {
+        when (entry) {
+            is MovieEntry -> entry.item
+            is SeriesFolder -> activeSeriesSeason?.episodes?.firstOrNull()?.item
+        }
+    }
+    val preWarmTaskState = preWarmItem?.let { ChunkDownloadManager.lookupTaskState(downloads, it) }
+    val isPreWarmCompleted = preWarmTaskState?.status is DownloadStatus.Completed ||
+        !preWarmItem?.localSavedUri.isNullOrBlank()
+    var isLaunchingPlayback by remember(preWarmItem?.itemKey) { mutableStateOf(false) }
+    DisposableEffect(preWarmItem?.itemKey, isPreWarmCompleted) {
+        val tdlib = (preWarmContext.applicationContext as? com.nyxplayer.app.NyxApplication)?.tdlibManager
+        var preWarmedFid = 0
+        val job = if (preWarmItem != null && tdlib != null && !isPreWarmCompleted) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                preWarmedFid = tdlib.preWarmStream(preWarmItem) ?: 0
+            }
+        } else {
+            null
+        }
+        onDispose {
+            job?.cancel()
+            if (preWarmedFid > 0 && !isLaunchingPlayback) {
+                tdlib?.cancelStreamPreWarm(preWarmedFid)
+            }
+        }
+    }
     val remainingInActiveSeason = activeSeriesSeason?.episodes
         ?.map { it.item }
         ?.filter { ChunkDownloadManager.lookupTaskState(downloads, it)?.status !is DownloadStatus.Completed }
@@ -188,19 +223,43 @@ fun DetailScreen(
         }
     }
 
+    val dragProgress = (animatedDismissY / 360f).coerceIn(0f, 1f)
+    val backdropProgress = (animatedDismissY / 900f).coerceIn(0f, 1f)
+    val cardCornerRadius = lerp(0.dp, 32.dp, (dragProgress * 1.4f).coerceIn(0f, 1f))
+    val cardShape = RoundedCornerShape(cardCornerRadius)
+    val shadowElevationPx = with(LocalDensity.current) { 24.dp.toPx() }
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(AppleTvColors.Background)
-            .graphicsLayer {
-                translationY = animatedDismissY
-                val progress = (animatedDismissY / 600f).coerceIn(0f, 0.14f)
-                val scale = 1f - progress
-                scaleX = scale
-                scaleY = scale
-            }
-            .nestedScroll(nestedDismissConnection)
+            .background(Color.Black.copy(alpha = lerpFloat(0.92f, 0.25f, backdropProgress)))
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = animatedDismissY
+                    val scale = 1f - (animatedDismissY / 600f).coerceIn(0f, 0.14f)
+                    scaleX = scale
+                    scaleY = scale
+                    shape = cardShape
+                    clip = true
+                    shadowElevation = if (dragProgress > 0.01f) shadowElevationPx else 0f
+                }
+                .background(AppleTvColors.Background)
+                .then(
+                    if (dragProgress > 0.01f) {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.16f * dragProgress),
+                            shape = cardShape
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .nestedScroll(nestedDismissConnection)
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -219,7 +278,10 @@ fun DetailScreen(
                     AppleTvDetailBackdrop(
                         title = entry.cleanTitle,
                         metadataLine = tags.joinToString(" • "),
-                        artworkPath = MediaGroupingEngine.resolveArtworkPath(item)
+                        artworkPath = item.backdropUrl?.takeIf(String::isNotBlank)
+                            ?: MediaGroupingEngine.resolveArtworkPath(item),
+                        clearLogoUrl = item.clearLogoUrl,
+                        cacheKey = item.uniqueFileId.ifBlank { item.itemKey }
                     )
 
                     Column(
@@ -229,7 +291,10 @@ fun DetailScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Button(
-                            onClick = { onPlayMedia(item) },
+                            onClick = {
+                                isLaunchingPlayback = true
+                                onPlayMedia(item)
+                            },
                             shape = RoundedCornerShape(50),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = AppleTvColors.TextPrimary,
@@ -257,7 +322,8 @@ fun DetailScreen(
                             item = item,
                             taskState = taskState,
                             onStartOrResume = { onStartOrResumeDownload(item) },
-                            onPause = { onPauseDownload(item.itemKey) }
+                            onPause = { onPauseDownload(item.itemKey) },
+                            onCancel = { onCancelDownload(item.itemKey) }
                         )
 
                         if (status is DownloadStatus.Error) {
@@ -286,11 +352,24 @@ fun DetailScreen(
                         selectedSeasonIndex.coerceIn(0, (entry.seasons.size - 1).coerceAtLeast(0))
                     )
                     val firstEp = selectedSeason?.episodes?.firstOrNull()?.item ?: primaryItem
+                    val seasonPoster = selectedSeason?.episodes?.firstNotNullOfOrNull {
+                        it.item.seasonPosterUrl?.takeIf(String::isNotBlank)
+                    }
+                    val heroArtwork = seasonPoster
+                        ?: entry.backdropUrl?.takeIf(String::isNotBlank)
+                        ?: entry.posterPath
+                    val heroCacheKey = if (seasonPoster != null) {
+                        "series_${entry.seriesTitle}_s${selectedSeason?.seasonNumber ?: 0}_${seasonPoster.hashCode()}"
+                    } else {
+                        "series_${entry.seriesTitle}"
+                    }
 
                     AppleTvDetailBackdrop(
                         title = entry.seriesTitle,
                         metadataLine = "TV Series • ${entry.seasons.size} Seasons • ${entry.totalEpisodes} Episodes • ${formatFileSize(entry.totalSizeBytes)}",
-                        artworkPath = entry.posterPath
+                        artworkPath = heroArtwork,
+                        clearLogoUrl = entry.clearLogoUrl,
+                        cacheKey = heroCacheKey
                     )
 
                     Column(
@@ -301,7 +380,10 @@ fun DetailScreen(
                     ) {
                         if (firstEp != null) {
                             Button(
-                                onClick = { onPlayMedia(firstEp) },
+                                onClick = {
+                                    isLaunchingPlayback = true
+                                    onPlayMedia(firstEp)
+                                },
                                 shape = RoundedCornerShape(50),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = AppleTvColors.TextPrimary,
@@ -516,7 +598,10 @@ fun DetailScreen(
                                 AppleTvEpisodeRow(
                                     episode = ep,
                                     taskState = ChunkDownloadManager.lookupTaskState(downloads, ep.item),
-                                    onPlay = { onPlayMedia(ep.item) },
+                                    onPlay = {
+                                        isLaunchingPlayback = true
+                                        onPlayMedia(ep.item)
+                                    },
                                     onStartOrResume = { onStartOrResumeDownload(ep.item) },
                                     onPause = { onPauseDownload(ep.item.itemKey) },
                                     onDeleteClick = {
@@ -586,7 +671,7 @@ fun DetailScreen(
             Box(
                 modifier = Modifier
                     .size(38.dp)
-                    .liquidGlass(CircleShape)
+                    .frostedGlass(CircleShape)
                     .clickable(onClick = onBack)
                     .bounceClick(targetScale = 0.92f),
                 contentAlignment = Alignment.Center
@@ -603,7 +688,7 @@ fun DetailScreen(
                 Box(
                     modifier = Modifier
                         .size(38.dp)
-                        .liquidGlass(CircleShape)
+                        .frostedGlass(CircleShape)
                         .clickable { menuExpanded = true }
                         .bounceClick(targetScale = 0.92f),
                     contentAlignment = Alignment.Center
@@ -752,13 +837,16 @@ fun DetailScreen(
             }
         }
     }
+    }
 }
 
 @Composable
 private fun AppleTvDetailBackdrop(
     title: String,
     metadataLine: String,
-    artworkPath: String?
+    artworkPath: String?,
+    clearLogoUrl: String? = null,
+    cacheKey: String = title
 ) {
     val palette = remember(title) { posterPaletteForTitle(title) }
 
@@ -771,7 +859,7 @@ private fun AppleTvDetailBackdrop(
             artworkPath = artworkPath,
             fallbackColors = palette,
             contentDescription = title,
-            cacheKey = title,
+            cacheKey = cacheKey,
             modifier = Modifier.fillMaxSize()
         )
         Box(
@@ -779,12 +867,10 @@ private fun AppleTvDetailBackdrop(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(
-                            Color.Black.copy(alpha = 0.25f),
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.72f),
-                            AppleTvColors.Background
-                        )
+                        0.0f to Color.Black.copy(alpha = 0.25f),
+                        0.35f to Color.Transparent,
+                        0.72f to Color.Black.copy(alpha = 0.78f),
+                        1.0f to Color.Black
                     )
                 )
         )
@@ -797,14 +883,13 @@ private fun AppleTvDetailBackdrop(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = title,
+            ClearLogoOrTitle(
+                title = title,
+                clearLogoUrl = clearLogoUrl,
+                cacheKey = cacheKey,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
-                color = AppleTvColors.TextPrimary,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                maxLogoHeight = 72.dp
             )
             Text(
                 text = metadataLine,
@@ -826,11 +911,12 @@ private fun AppleTvDownloadActionPill(
     item: ForwardedMediaItem,
     taskState: DownloadTaskState?,
     onStartOrResume: () -> Unit,
-    onPause: () -> Unit
+    onPause: () -> Unit,
+    onCancel: () -> Unit
 ) {
     val status = taskState?.status ?: DownloadStatus.Idle
-    when (status) {
-        is DownloadStatus.Completed -> {
+    when {
+        status is DownloadStatus.Completed -> {
             Surface(
                 shape = RoundedCornerShape(50),
                 color = AppleTvColors.CardSurface,
@@ -859,10 +945,32 @@ private fun AppleTvDownloadActionPill(
             }
         }
 
-        is DownloadStatus.Downloading, is DownloadStatus.Reconnecting, is DownloadStatus.SavingToFolder, is DownloadStatus.FloodWait -> {
+        status is DownloadStatus.Downloading ||
+            status is DownloadStatus.Reconnecting ||
+            status is DownloadStatus.SavingToFolder ||
+            status is DownloadStatus.FloodWait ||
+            status is DownloadStatus.Paused ||
+            (status is DownloadStatus.Error && (taskState?.downloadedBytes ?: 0L) > 0L) -> {
+            val isActive = status is DownloadStatus.Downloading ||
+                status is DownloadStatus.Reconnecting ||
+                status is DownloadStatus.SavingToFolder ||
+                status is DownloadStatus.FloodWait
+            var showCancelConfirm by remember { mutableStateOf(false) }
+            if (showCancelConfirm) {
+                CancelDownloadConfirmDialog(
+                    fileName = item.fileName,
+                    onConfirm = {
+                        showCancelConfirm = false
+                        onCancel()
+                    },
+                    onDismiss = { showCancelConfirm = false }
+                )
+            }
             val pct = ((taskState?.progress ?: 0f) * 100f).toInt().coerceIn(0, 100)
             val speedMb = (taskState?.speedBytesPerSec ?: 0L) / (1024.0 * 1024.0)
             val label = when (status) {
+                is DownloadStatus.Paused -> "$pct% • Paused"
+                is DownloadStatus.Error -> "$pct% • Paused"
                 is DownloadStatus.Reconnecting -> "$pct% • Reconnecting..."
                 is DownloadStatus.SavingToFolder -> "Saving to Folder..."
                 is DownloadStatus.FloodWait -> "Rate Limited"
@@ -884,7 +992,7 @@ private fun AppleTvDownloadActionPill(
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -897,57 +1005,68 @@ private fun AppleTvDownloadActionPill(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AppleTvColors.TextPrimary
-                            )
+                            ),
+                            modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = onPause, modifier = Modifier.size(28.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Pause",
-                                tint = AppleTvColors.TextSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = { if (isActive) onPause() else onStartOrResume() },
+                                shape = CircleShape,
+                                color = if (isActive) AppleTvColors.GlassButtonBg else AppleTvColors.CyanAccent.copy(alpha = 0.22f),
+                                border = BorderStroke(
+                                    0.5.dp,
+                                    if (isActive) AppleTvColors.FrostedBorder else AppleTvColors.CyanAccent.copy(alpha = 0.55f)
+                                ),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .bounceClick(targetScale = 0.92f)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isActive) "Pause" else "Resume",
+                                        tint = if (isActive) AppleTvColors.TextPrimary else AppleTvColors.CyanAccent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { showCancelConfirm = true },
+                                enabled = !isActive,
+                                shape = CircleShape,
+                                color = if (isActive) Color.White.copy(alpha = 0.04f) else AppleTvColors.ErrorRed.copy(alpha = 0.16f),
+                                border = BorderStroke(
+                                    0.5.dp,
+                                    if (isActive) Color.White.copy(alpha = 0.08f) else AppleTvColors.ErrorRed.copy(alpha = 0.45f)
+                                ),
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .then(if (isActive) Modifier else Modifier.bounceClick(targetScale = 0.92f))
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Cancel",
+                                        tint = if (isActive) AppleTvColors.TextSecondary.copy(alpha = 0.35f) else AppleTvColors.ErrorRed,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                         }
                     }
-                    FluidDownloadProgressBar(
-                        progress = taskState?.progress ?: 0f,
-                        color = AppleTvColors.TextPrimary,
-                        trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.25f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                    )
-                }
-            }
-        }
-
-        is DownloadStatus.Paused -> {
-            Surface(
-                onClick = onStartOrResume,
-                shape = RoundedCornerShape(50),
-                color = AppleTvColors.GlassButtonBg,
-                border = BorderStroke(0.5.dp, AppleTvColors.FrostedBorder),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp)
-                    .bounceClick(targetScale = 0.97f)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = null,
-                        tint = AppleTvColors.TextPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Resume Download (${((taskState?.progress ?: 0f) * 100f).toInt()}%)",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppleTvColors.TextPrimary
-                    )
+                    androidx.compose.runtime.key(item.itemKey) {
+                        FluidDownloadProgressBar(
+                            progress = taskState?.progress ?: 0f,
+                            color = if (isActive) AppleTvColors.TextPrimary else AppleTvColors.TextSecondary,
+                            trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.25f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1014,16 +1133,25 @@ private fun AppleTvEpisodeRow(
         ) {
             Box(
                 modifier = Modifier
-                    .width(116.dp)
-                    .aspectRatio(16f / 9f)
+                    .size(width = 112.dp, height = 68.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(AppleTvColors.CardSurface)
             ) {
+                val epArtwork = item.episodeStillUrl?.takeIf { it.isNotBlank() }
+                    ?: item.seasonPosterUrl?.takeIf { it.isNotBlank() }
+                    ?: MediaGroupingEngine.resolveArtworkPath(item)
+                val epCacheKey = if (!item.episodeStillUrl.isNullOrBlank()) {
+                    "ep_still_${item.uniqueFileId.ifBlank { item.itemKey }}_${item.episodeStillUrl.hashCode()}"
+                } else if (!item.seasonPosterUrl.isNullOrBlank()) {
+                    "ep_season_${item.uniqueFileId.ifBlank { item.itemKey }}_${item.seasonPosterUrl.hashCode()}"
+                } else {
+                    item.uniqueFileId.ifBlank { item.itemKey }
+                }
                 ArtworkBackdrop(
-                    artworkPath = MediaGroupingEngine.resolveArtworkPath(item),
+                    artworkPath = epArtwork,
                     fallbackColors = palette,
                     contentDescription = episode.episodeTitle,
-                    cacheKey = item.uniqueFileId.ifBlank { item.itemKey },
+                    cacheKey = epCacheKey,
                     modifier = Modifier.fillMaxSize()
                 )
                 Box(
@@ -1119,14 +1247,16 @@ private fun AppleTvEpisodeRow(
         }
 
         if (status is DownloadStatus.Downloading || status is DownloadStatus.Paused || status is DownloadStatus.Reconnecting) {
-            FluidDownloadProgressBar(
-                progress = taskState?.progress ?: 0f,
-                color = AppleTvColors.TextPrimary,
-                trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.25f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-            )
+            androidx.compose.runtime.key(item.itemKey) {
+                FluidDownloadProgressBar(
+                    progress = taskState?.progress ?: 0f,
+                    color = AppleTvColors.TextPrimary,
+                    trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.25f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                )
+            }
         }
 
         HorizontalDivider(color = Color.White.copy(alpha = 0.08f))

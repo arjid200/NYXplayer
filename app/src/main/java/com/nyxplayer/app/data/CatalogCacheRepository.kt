@@ -6,6 +6,17 @@ import android.provider.OpenableColumns
 import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.media.ParsedMediaKind
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.StringReader
 import java.io.StringWriter
@@ -20,8 +31,68 @@ class CatalogCacheRepository(
     )
 
     private val ioLock = Any()
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val dismissedFile: File
         get() = File(cacheFile.parentFile, "${cacheFile.nameWithoutExtension}_dismissed.properties")
+
+    private val _catalogMap = MutableStateFlow<Map<String, ForwardedMediaItem>>(
+        loadItems().associateBy { it.uniqueFileId.trim().ifBlank { it.itemKey } }
+    )
+    val catalogMap: StateFlow<Map<String, ForwardedMediaItem>> = _catalogMap.asStateFlow()
+
+    val catalogItemsFlow: StateFlow<List<ForwardedMediaItem>> = _catalogMap
+        .map { map -> map.values.sortedByDescending { it.receivedAtEpochSec } }
+        .stateIn(
+            scope = persistScope,
+            started = SharingStarted.Eagerly,
+            initialValue = _catalogMap.value.values.sortedByDescending { it.receivedAtEpochSec }
+        )
+
+    fun upsertEnrichedItem(updated: ForwardedMediaItem) {
+        val key = updated.uniqueFileId.trim().ifBlank { updated.itemKey }
+        _catalogMap.update { current ->
+            current.toMutableMap().apply { put(key, updated) }
+        }
+        val snapshot = _catalogMap.value.values.toList()
+        persistScope.launch {
+            saveItems(snapshot)
+        }
+    }
+
+    fun upsertBatch(items: List<ForwardedMediaItem>) {
+        if (items.isEmpty()) return
+        _catalogMap.update { current ->
+            val next = LinkedHashMap(current)
+            for (item in items) {
+                val key = item.uniqueFileId.trim().ifBlank { item.itemKey }
+                next[key] = item
+            }
+            next
+        }
+        val snapshot = _catalogMap.value.values.toList()
+        persistScope.launch {
+            saveItems(snapshot)
+        }
+    }
+
+    fun replaceAll(items: List<ForwardedMediaItem>) {
+        _catalogMap.value = items.associateByTo(LinkedHashMap()) { it.uniqueFileId.trim().ifBlank { it.itemKey } }
+        val snapshot = items.toList()
+        persistScope.launch {
+            saveItems(snapshot)
+        }
+    }
+
+    fun updateCatalog(transform: (List<ForwardedMediaItem>) -> List<ForwardedMediaItem>) {
+        _catalogMap.update { current ->
+            val nextList = transform(current.values.sortedByDescending { it.receivedAtEpochSec })
+            nextList.associateByTo(LinkedHashMap()) { it.uniqueFileId.trim().ifBlank { it.itemKey } }
+        }
+        val snapshot = _catalogMap.value.values.toList()
+        persistScope.launch {
+            saveItems(snapshot)
+        }
+    }
 
     fun loadItems(): List<ForwardedMediaItem> = synchronized(ioLock) {
         if (!cacheFile.exists() || cacheFile.length() <= 0L) {
@@ -45,15 +116,18 @@ class CatalogCacheRepository(
                 val mimeType = props.getProperty("${prefix}mimeType").orEmpty().ifBlank { "video/mp4" }
                 val senderUserId = props.getProperty("${prefix}senderUserId")?.toLongOrNull() ?: 0L
                 val receivedAt = props.getProperty("${prefix}receivedAtEpochSec")?.toIntOrNull() ?: 0
-                val thumbFileId = props.getProperty("${prefix}thumbnailFileId")?.toIntOrNull()
-                val thumbPath = props.getProperty("${prefix}thumbnailPath")?.takeIf { it.isNotBlank() }
                 val posterPath = props.getProperty("${prefix}posterPath")?.takeIf { it.isNotBlank() }
-                val framePath = props.getProperty("${prefix}extractedFramePath")?.takeIf { it.isNotBlank() }
                 val albumId = props.getProperty("${prefix}mediaAlbumId")?.toLongOrNull() ?: 0L
                 val caption = props.getProperty("${prefix}caption").orEmpty()
                 val localSavedUri = props.getProperty("${prefix}localSavedUri")?.takeIf { it.isNotBlank() }
                 val remoteFileId = props.getProperty("${prefix}remoteFileId").orEmpty()
                 val uniqueFileId = props.getProperty("${prefix}uniqueFileId").orEmpty()
+                val backdropUrl = props.getProperty("${prefix}backdropUrl")?.takeIf { it.isNotBlank() }
+                val clearLogoUrl = props.getProperty("${prefix}clearLogoUrl")?.takeIf { it.isNotBlank() }
+                val seasonPosterUrl = props.getProperty("${prefix}seasonPosterUrl")?.takeIf { it.isNotBlank() }
+                val episodeStillUrl = props.getProperty("${prefix}episodeStillUrl")?.takeIf { it.isNotBlank() }
+                val tmdbId = props.getProperty("${prefix}tmdbId")?.toIntOrNull()
+                val tvdbId = props.getProperty("${prefix}tvdbId")?.toIntOrNull()
 
                 items.add(
                     ForwardedMediaItem(
@@ -65,15 +139,18 @@ class CatalogCacheRepository(
                         mimeType = mimeType,
                         senderUserId = senderUserId,
                         receivedAtEpochSec = receivedAt,
-                        thumbnailFileId = thumbFileId,
-                        thumbnailPath = thumbPath,
                         posterPath = posterPath,
-                        extractedFramePath = framePath,
                         mediaAlbumId = albumId,
                         caption = caption,
                         localSavedUri = localSavedUri,
                         remoteFileId = remoteFileId,
-                        uniqueFileId = uniqueFileId
+                        uniqueFileId = uniqueFileId,
+                        backdropUrl = backdropUrl,
+                        clearLogoUrl = clearLogoUrl,
+                        seasonPosterUrl = seasonPosterUrl,
+                        episodeStillUrl = episodeStillUrl,
+                        tmdbId = tmdbId,
+                        tvdbId = tvdbId
                     )
                 )
             }
@@ -97,10 +174,7 @@ class CatalogCacheRepository(
                     props.setProperty("${prefix}mimeType", item.mimeType)
                     props.setProperty("${prefix}senderUserId", item.senderUserId.toString())
                     props.setProperty("${prefix}receivedAtEpochSec", item.receivedAtEpochSec.toString())
-                    item.thumbnailFileId?.let { props.setProperty("${prefix}thumbnailFileId", it.toString()) }
-                    item.thumbnailPath?.let { props.setProperty("${prefix}thumbnailPath", it) }
                     item.posterPath?.let { props.setProperty("${prefix}posterPath", it) }
-                    item.extractedFramePath?.let { props.setProperty("${prefix}extractedFramePath", it) }
                     props.setProperty("${prefix}mediaAlbumId", item.mediaAlbumId.toString())
                     if (item.caption.isNotEmpty()) {
                         props.setProperty("${prefix}caption", item.caption)
@@ -111,6 +185,16 @@ class CatalogCacheRepository(
                     }
                     if (item.uniqueFileId.isNotEmpty()) {
                         props.setProperty("${prefix}uniqueFileId", item.uniqueFileId)
+                    }
+                    item.backdropUrl?.let { props.setProperty("${prefix}backdropUrl", it) }
+                    item.clearLogoUrl?.let { props.setProperty("${prefix}clearLogoUrl", it) }
+                    item.seasonPosterUrl?.let { props.setProperty("${prefix}seasonPosterUrl", it) }
+                    item.episodeStillUrl?.let { props.setProperty("${prefix}episodeStillUrl", it) }
+                    item.tmdbId?.let { props.setProperty("${prefix}tmdbId", it.toString()) }
+                    item.tvdbId?.let { props.setProperty("${prefix}tvdbId", it.toString()) }
+                    val canonicalMediaKey = com.nyxplayer.app.media.MetadataEnrichmentRepository.canonicalMediaKey(item.fileName)
+                    if (canonicalMediaKey.isNotBlank()) {
+                        props.setProperty("${prefix}canonicalMediaKey", canonicalMediaKey)
                     }
                     when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
                         is ParsedMediaKind.SeriesEpisode -> {
@@ -348,10 +432,13 @@ class CatalogCacheRepository(
                     val secondary = if (newerIsIncoming) prev else item
 
                     val combined = primary.copy(
-                        thumbnailFileId = primary.thumbnailFileId ?: secondary.thumbnailFileId,
-                        thumbnailPath = primary.thumbnailPath ?: secondary.thumbnailPath,
                         posterPath = primary.posterPath ?: secondary.posterPath,
-                        extractedFramePath = primary.extractedFramePath ?: secondary.extractedFramePath,
+                        backdropUrl = primary.backdropUrl ?: secondary.backdropUrl,
+                        clearLogoUrl = primary.clearLogoUrl ?: secondary.clearLogoUrl,
+                        seasonPosterUrl = primary.seasonPosterUrl ?: secondary.seasonPosterUrl,
+                        episodeStillUrl = primary.episodeStillUrl ?: secondary.episodeStillUrl,
+                        tmdbId = primary.tmdbId ?: secondary.tmdbId,
+                        tvdbId = primary.tvdbId ?: secondary.tvdbId,
                         localSavedUri = primary.localSavedUri ?: secondary.localSavedUri,
                         remoteFileId = primary.remoteFileId.ifBlank { secondary.remoteFileId },
                         uniqueFileId = primary.uniqueFileId.ifBlank { secondary.uniqueFileId }

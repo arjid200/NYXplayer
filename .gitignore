@@ -5,6 +5,10 @@ build/
 
 # Android / Local
 local.properties
+keystore.properties
+secrets.properties
+*.jks
+*.keystore
 *.apk
 *.ap_
 *.aab

@@ -10,16 +10,24 @@ import android.os.PowerManager
 import androidx.compose.runtime.Immutable
 import java.util.concurrent.atomic.AtomicInteger
 import com.nyxplayer.app.BuildConfig
+import com.nyxplayer.app.data.AuthMode
 import com.nyxplayer.app.data.CatalogCacheRepository
+import com.nyxplayer.app.data.CredentialsRepository
 import com.nyxplayer.app.data.UserCredentials
+import com.nyxplayer.app.media.MetadataEnrichmentRepository
 import com.nyxplayer.app.media.PosterPairingEngine
 import com.nyxplayer.app.media.PosterPhoto
 import com.nyxplayer.app.security.MediaSecurityValidator
+import com.nyxplayer.app.security.SecurityGuard
 import java.util.Collections
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -45,6 +53,12 @@ sealed interface ConnectionState {
     data class Error(val message: String) : ConnectionState
 }
 
+sealed interface AuthPromptState {
+    data object None : AuthPromptState
+    data class WaitCode(val codeLength: Int = 5) : AuthPromptState
+    data class WaitPassword(val passwordHint: String = "") : AuthPromptState
+}
+
 class TdException(val code: Int, override val message: String) :
     Exception("TDLib error $code: $message")
 
@@ -66,12 +80,26 @@ data class ForwardedMediaItem(
     val caption: String = "",
     val localSavedUri: String? = null,
     val remoteFileId: String = "",
-    val uniqueFileId: String = ""
+    val uniqueFileId: String = "",
+    val backdropUrl: String? = null,
+    val clearLogoUrl: String? = null,
+    val seasonPosterUrl: String? = null,
+    val episodeStillUrl: String? = null,
+    val tmdbId: Int? = null,
+    val tvdbId: Int? = null
 ) {
-    val itemKey: String get() = "${chatId}_${messageId}"
+    val itemKey: String
+        get() = if (chatId != 0L && messageId != 0L) {
+            "${chatId}_${messageId}"
+        } else {
+            uniqueFileId.trim().ifBlank { "item_${chatId}_${messageId}" }
+        }
 }
 
-class TdlibManager(context: Context) {
+class TdlibManager(
+    context: Context,
+    private val credentialsRepository: CredentialsRepository? = null
+) {
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -83,13 +111,21 @@ class TdlibManager(context: Context) {
     private val _connectionStateText = MutableStateFlow("Connecting...")
     val connectionStateText: StateFlow<String> = _connectionStateText.asStateFlow()
 
+    private val _authPromptState = MutableStateFlow<AuthPromptState>(AuthPromptState.None)
+    val authPromptState: StateFlow<AuthPromptState> = _authPromptState.asStateFlow()
+
     val isAuthorized: Boolean
         get() = _connectionState.value is ConnectionState.Connected
 
-    private val _mediaItems = MutableStateFlow<List<ForwardedMediaItem>>(emptyList())
-    val mediaItems: StateFlow<List<ForwardedMediaItem>> = _mediaItems.asStateFlow()
+    private val catalogCache = CatalogCacheRepository(appContext)
+    private val metadataEnrichment = MetadataEnrichmentRepository(appContext)
 
-    private val _fileUpdates = MutableSharedFlow<TdApi.File>(extraBufferCapacity = 256)
+    val mediaItems: StateFlow<List<ForwardedMediaItem>> = catalogCache.catalogItemsFlow
+
+    private val _fileUpdates = MutableSharedFlow<TdApi.File>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val fileUpdates: SharedFlow<TdApi.File> = _fileUpdates.asSharedFlow()
 
     private val _detectedSenderIds = MutableSharedFlow<Long>(extraBufferCapacity = 32)
@@ -101,8 +137,45 @@ class TdlibManager(context: Context) {
     @Volatile
     var onFileUpdateListener: ((TdApi.File) -> Unit)? = null
 
-    fun isArtworkDownloadActive(fileId: Int): Boolean =
-        fileId > 0 && fileId in requestedArtworkFileIds
+    fun isArtworkDownloadActive(fileId: Int): Boolean = false
+
+    private val preWarmFileIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val tailPreWarmedFileIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+
+    fun isPreWarmActive(fileId: Int): Boolean = fileId > 0 && fileId in preWarmFileIds
+
+    fun isTailPreWarmed(fileId: Int): Boolean = fileId > 0 && fileId in tailPreWarmedFileIds
+
+    suspend fun preWarmStream(item: ForwardedMediaItem): Int? {
+        if (item.chatId == 0L || item.messageId == 0L) return null
+        val activeFile = resolveActiveFile(item, forceRefresh = false)
+        val freshId = activeFile?.id?.takeIf { it > 0 }
+            ?: resolveActiveFileId(item, forceRefresh = true).takeIf { it > 0 }
+            ?: return null
+        if (activeFile?.local?.isDownloadingCompleted == true) return freshId
+        preWarmFileIds.add(freshId)
+        val totalSize = maxOf(activeFile?.size ?: 0L, activeFile?.expectedSize ?: 0L, item.fileSize)
+        scope.launch {
+            if (com.nyxplayer.app.player.TdlibStreamingDataSource.isStreamActive(freshId)) return@launch
+            sendRequest(TdApi.DownloadFile(freshId, 16, 0L, 262_144L, true))
+            if (freshId in preWarmFileIds &&
+                !com.nyxplayer.app.player.TdlibStreamingDataSource.isStreamActive(freshId) &&
+                totalSize > 4_194_304L &&
+                tailPreWarmedFileIds.add(freshId)
+            ) {
+                val tailOffset = (totalSize - 2_097_152L).coerceAtLeast(0L)
+                sendRequest(TdApi.DownloadFile(freshId, 16, tailOffset, 2_097_152L, false))
+            }
+        }
+        return freshId
+    }
+
+    fun cancelStreamPreWarm(fileId: Int) {
+        if (fileId <= 0) return
+        if (!preWarmFileIds.remove(fileId)) return
+        if (isFileTransferAuthorized?.invoke(fileId, null) == true) return
+        client?.send(TdApi.CancelDownloadFile(fileId, false)) { /* no-op */ }
+    }
 
     @Volatile
     private var client: Client? = null
@@ -111,18 +184,22 @@ class TdlibManager(context: Context) {
     private var activeCredentials: UserCredentials? = null
 
     @Volatile
+    private var activeDbEncryptionKey: ByteArray = ByteArray(0)
+
+    @Volatile
     private var closedSignal: CompletableDeferred<Unit>? = null
 
     private val photoLock = Any()
     private val photosByKey = LinkedHashMap<String, PosterPhoto>()
     private val requestedArtworkFileIds = Collections.synchronizedSet(HashSet<Int>())
-    private val catalogCache = CatalogCacheRepository(appContext)
+    val mainDcId = AtomicInteger(0)
+    val speedLimitEventCount = AtomicInteger(0)
 
     private val databaseDir: File
-        get() = File(appContext.filesDir, "tdlib_db")
+        get() = SecurityGuard.enforcePrivateDirPermissions(File(appContext.filesDir, "tdlib_db"))
 
     private val filesDir: File
-        get() = File(appContext.cacheDir, "tdlib_files")
+        get() = SecurityGuard.enforcePrivateDirPermissions(File(appContext.cacheDir, "tdlib_files"))
 
     private val connectivityManager: ConnectivityManager? =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -163,6 +240,7 @@ class TdlibManager(context: Context) {
         configureVerbosity()
         registerNetworkCallback()
         scope.launch {
+            metadataEnrichment.clearStaleNegativeEntries()
             val persisted = catalogCache.loadItems()
             if (persisted.isNotEmpty()) {
                 val (validated, changed) = CatalogCacheRepository.validatePersistedDownloads(
@@ -171,10 +249,15 @@ class TdlibManager(context: Context) {
                 )
                 val (dedupedPosters, postersCleaned) = CatalogCacheRepository.clearDuplicatedPosters(validated)
                 if (changed || postersCleaned) {
-                    catalogCache.saveItems(dedupedPosters)
+                    catalogCache.updateCatalog { current ->
+                        mergeMediaItems(dedupedPosters, current)
+                    }
                 }
-                _mediaItems.update { current ->
-                    mergeMediaItems(dedupedPosters, current)
+                val missingPosters = dedupedPosters.filter {
+                    it.posterPath.isNullOrBlank() || it.clearLogoUrl.isNullOrBlank()
+                }
+                if (missingPosters.isNotEmpty()) {
+                    triggerEnrichment(missingPosters)
                 }
             }
         }
@@ -183,25 +266,47 @@ class TdlibManager(context: Context) {
     private fun updateAndPersistMediaItems(
         transform: (List<ForwardedMediaItem>) -> List<ForwardedMediaItem>
     ) {
-        _mediaItems.update(transform)
-        val snapshot = _mediaItems.value
-        scope.launch {
-            catalogCache.saveItems(snapshot)
-        }
+        catalogCache.updateCatalog(transform)
     }
 
     private fun registerNetworkCallback() {
+        val cm = connectivityManager ?: return
         runCatching {
-            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(networkCallback)
+            } else {
+                val req = android.net.NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, networkCallback)
+            }
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun sendCurrentNetworkType() {
         val cm = connectivityManager ?: return
-        val caps = runCatching {
-            cm.getNetworkCapabilities(cm.activeNetwork)
-        }.getOrNull()
-        sendNetworkType(resolveCapabilitiesToTdNetworkType(caps))
+        val netType: TdApi.NetworkType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val caps = runCatching {
+                cm.getNetworkCapabilities(cm.activeNetwork)
+            }.getOrNull()
+            resolveCapabilitiesToTdNetworkType(caps)
+        } else {
+            val info = runCatching { cm.activeNetworkInfo }.getOrNull()
+            if (info != null && info.isConnected) {
+                when (info.type) {
+                    ConnectivityManager.TYPE_WIFI,
+                    ConnectivityManager.TYPE_ETHERNET -> TdApi.NetworkTypeWiFi()
+                    ConnectivityManager.TYPE_MOBILE -> {
+                        if (info.isRoaming) TdApi.NetworkTypeMobileRoaming() else TdApi.NetworkTypeMobile()
+                    }
+                    else -> TdApi.NetworkTypeOther()
+                }
+            } else {
+                TdApi.NetworkTypeNone()
+            }
+        }
+        sendNetworkType(netType)
     }
 
     private fun sendNetworkType(networkType: TdApi.NetworkType) {
@@ -286,7 +391,7 @@ class TdlibManager(context: Context) {
                     requestedArtworkFileIds.clear()
                     if (wipeDatabase) {
                         catalogCache.clear()
-                        _mediaItems.value = emptyList()
+                        catalogCache.replaceAll(emptyList())
                     }
                     _connectionState.value = ConnectionState.NoCredentials
                     return@withLock
@@ -303,13 +408,26 @@ class TdlibManager(context: Context) {
                 }
 
                 _connectionState.value = ConnectionState.Connecting
-                val shouldWipe = wipeDatabase || activeCredentials != null
+                _authPromptState.value = AuthPromptState.None
+                activeDbEncryptionKey = credentialsRepository?.getOrCreateTdlibDbKey() ?: ByteArray(0)
+                val authFingerprint = computeAuthFingerprint(credentials)
+                val fingerprintFile = File(databaseDir, ".auth_fingerprint")
+                val previousFingerprint = runCatching {
+                    if (fingerprintFile.exists()) fingerprintFile.readText().trim() else null
+                }.getOrNull()
+                val hasExistingTdlibDb = File(databaseDir, "td.binlog").exists()
+                val fingerprintChanged = hasExistingTdlibDb && previousFingerprint != authFingerprint
+                val shouldWipe = wipeDatabase || activeCredentials != null || fingerprintChanged
                 closeExistingClientLocked(deleteDb = shouldWipe)
                 synchronized(photoLock) { photosByKey.clear() }
                 requestedArtworkFileIds.clear()
                 if (shouldWipe) {
                     catalogCache.clear()
-                    _mediaItems.value = emptyList()
+                    catalogCache.replaceAll(emptyList())
+                }
+                runCatching {
+                    databaseDir.mkdirs()
+                    fingerprintFile.writeText(authFingerprint)
                 }
                 activeCredentials = credentials
                 createClientLocked(credentials)
@@ -355,6 +473,16 @@ class TdlibManager(context: Context) {
         }
     }
 
+    suspend fun submitAuthCode(code: String): Result<Unit> {
+        val result = sendRequest(TdApi.CheckAuthenticationCode(code.trim()))
+        return result.map { Unit }
+    }
+
+    suspend fun submitAuthPassword(password: String): Result<Unit> {
+        val result = sendRequest(TdApi.CheckAuthenticationPassword(password))
+        return result.map { Unit }
+    }
+
     fun markLocalSavedUri(itemKey: String, savedUri: String) {
         updateAndPersistMediaItems { current ->
             current.map { item ->
@@ -364,8 +492,40 @@ class TdlibManager(context: Context) {
     }
 
     suspend fun resolveActiveFile(item: ForwardedMediaItem, forceRefresh: Boolean = false): TdApi.File? {
-        if (!forceRefresh && item.remoteFileId.isNotBlank()) {
-            val remoteResult = sendRequest(TdApi.GetRemoteFile(item.remoteFileId, null)).getOrNull()
+        val resolveStartMs = android.os.SystemClock.elapsedRealtime()
+        if (!forceRefresh && item.fileId > 0) {
+            val localFile = withTimeoutOrNull(8_000L) {
+                sendRequest(TdApi.GetFile(item.fileId)).getOrNull()
+            }
+            val expectedUid = item.uniqueFileId.trim()
+            val actualUid = localFile?.remote?.uniqueId?.trim().orEmpty()
+            val uidMatches = expectedUid.isBlank() || actualUid == expectedUid
+            if (localFile != null &&
+                localFile.id > 0 &&
+                uidMatches &&
+                localFile.remote?.id?.isNotBlank() == true &&
+                (localFile.local?.canBeDownloaded == true || localFile.local?.isDownloadingCompleted == true)
+            ) {
+                val dt = android.os.SystemClock.elapsedRealtime() - resolveStartMs
+                android.util.Log.i("NyxStreamPerf", "t1_getMessage fileId=${localFile.id} cached=true elapsedMs=$dt")
+                return localFile
+            }
+        }
+        val refreshedId = refreshFileReference(item.chatId, item.messageId)
+        if (refreshedId != null && refreshedId > 0) {
+            val refreshedFile = withTimeoutOrNull(8_000L) {
+                sendRequest(TdApi.GetFile(refreshedId)).getOrNull()
+            }
+            if (refreshedFile != null) {
+                val dt = android.os.SystemClock.elapsedRealtime() - resolveStartMs
+                android.util.Log.i("NyxStreamPerf", "t1_getMessage fileId=${refreshedFile.id} cached=false elapsedMs=$dt")
+                return refreshedFile
+            }
+        }
+        if (item.remoteFileId.isNotBlank()) {
+            val remoteResult = withTimeoutOrNull(8_000L) {
+                sendRequest(TdApi.GetRemoteFile(item.remoteFileId, null)).getOrNull()
+            }
             if (remoteResult != null && remoteResult.id > 0) {
                 val freshRemoteId = remoteResult.remote?.id?.takeIf { it.isNotBlank() } ?: item.remoteFileId
                 val freshUniqueId = remoteResult.remote?.uniqueId?.takeIf { it.isNotBlank() } ?: item.uniqueFileId
@@ -385,8 +545,11 @@ class TdlibManager(context: Context) {
                 return remoteResult
             }
         }
-        val refreshedId = refreshFileReference(item.chatId, item.messageId) ?: item.fileId
-        return if (refreshedId > 0) sendRequest(TdApi.GetFile(refreshedId)).getOrNull() else null
+        return if (item.fileId > 0) {
+            withTimeoutOrNull(8_000L) {
+                sendRequest(TdApi.GetFile(item.fileId)).getOrNull()
+            }
+        } else null
     }
 
     suspend fun resolveActiveFileId(item: ForwardedMediaItem, forceRefresh: Boolean = false): Int {
@@ -394,7 +557,18 @@ class TdlibManager(context: Context) {
     }
 
     suspend fun refreshFileReference(chatId: Long, messageId: Long): Int? {
-        val message = sendRequest(TdApi.GetMessage(chatId, messageId)).getOrNull() ?: return null
+        if (chatId == 0L || messageId == 0L) return null
+        val firstMessage = withTimeoutOrNull(8_000L) {
+            sendRequest(TdApi.GetMessage(chatId, messageId)).getOrNull()
+        }
+        val message = firstMessage ?: run {
+            withTimeoutOrNull(6_000L) {
+                sendRequest(TdApi.GetChat(chatId)).getOrNull()
+            }
+            withTimeoutOrNull(8_000L) {
+                sendRequest(TdApi.GetMessage(chatId, messageId)).getOrNull()
+            }
+        } ?: return null
         val allowedUserId = activeCredentials?.allowedUserId ?: 0L
         val secondaryIds = activeCredentials?.secondaryAllowedUserIds ?: emptySet()
         val refreshed = extractForwardedMedia(message, allowedUserId, secondaryIds) ?: return null
@@ -411,9 +585,50 @@ class TdlibManager(context: Context) {
     }
 
     fun refreshAllMetadata() {
-        val items = _mediaItems.value
+        val items = mediaItems.value
         scope.launch {
             refreshSeriesMetadata(items)
+        }
+        triggerEnrichment(items, forceRefresh = true)
+    }
+
+    private fun triggerEnrichment(items: List<ForwardedMediaItem>, forceRefresh: Boolean = false) {
+        if (items.isEmpty()) return
+        scope.launch {
+            metadataEnrichment.enrichItems(items, forceRefresh = forceRefresh) { resolvedKey, art ->
+                val current = mediaItems.value
+                for (item in current) {
+                    val key = item.uniqueFileId.trim().ifBlank { item.itemKey }
+                    if (key != resolvedKey) continue
+                    val newPoster = item.posterPath?.takeIf { it.isNotBlank() } ?: art.posterUrl
+                    val newBackdrop = item.backdropUrl?.takeIf { it.isNotBlank() } ?: art.backdropUrl
+                    val newLogo = art.clearLogoUrl ?: item.clearLogoUrl
+                    val newSeasonPoster = art.seasonPosterUrl ?: item.seasonPosterUrl
+                    val newEpisodeStill = art.episodeStillUrl ?: item.episodeStillUrl
+                    val newTmdbId = art.tmdbId ?: item.tmdbId
+                    val newTvdbId = art.tvdbId ?: item.tvdbId
+                    if (newPoster != item.posterPath ||
+                        newBackdrop != item.backdropUrl ||
+                        newLogo != item.clearLogoUrl ||
+                        newSeasonPoster != item.seasonPosterUrl ||
+                        newEpisodeStill != item.episodeStillUrl ||
+                        newTmdbId != item.tmdbId ||
+                        newTvdbId != item.tvdbId
+                    ) {
+                        catalogCache.upsertEnrichedItem(
+                            item.copy(
+                                posterPath = newPoster,
+                                backdropUrl = newBackdrop,
+                                clearLogoUrl = newLogo,
+                                seasonPosterUrl = newSeasonPoster,
+                                episodeStillUrl = newEpisodeStill,
+                                tmdbId = newTmdbId,
+                                tvdbId = newTvdbId
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -436,66 +651,109 @@ class TdlibManager(context: Context) {
         }
     }
 
-    private fun loadInitialChatHistory(credentials: UserCredentials) {
-        scope.launch {
-            val chats = sendRequest(TdApi.GetChats(TdApi.ChatListMain(), 20)).getOrNull() ?: return@launch
-            val collected = mutableListOf<ForwardedMediaItem>()
-            val collectedPhotos = mutableListOf<PosterPhoto>()
-            val allowedUserId = activeCredentials?.allowedUserId ?: credentials.allowedUserId
-            val secondaryIds = activeCredentials?.secondaryAllowedUserIds ?: credentials.secondaryAllowedUserIds
+    private suspend fun ingestVideoMessages(
+        messages: List<TdApi.Message>,
+        credentials: UserCredentials,
+        unblockDismissed: Boolean = false
+    ) {
+        if (messages.isEmpty()) return
+        val allowedUserId = activeCredentials?.allowedUserId ?: credentials.allowedUserId
+        val secondaryIds = activeCredentials?.secondaryAllowedUserIds ?: credentials.secondaryAllowedUserIds
+        val extracted = messages.mapNotNull { message ->
+            extractForwardedMedia(message, allowedUserId, secondaryIds)
+        }
+        if (extracted.isEmpty()) return
 
-            for (chatId in chats.chatIds) {
-                val chat = sendRequest(TdApi.GetChat(chatId)).getOrNull() ?: continue
-                if (chat.type !is TdApi.ChatTypePrivate) continue
-
-                val history = sendRequest(
-                    TdApi.GetChatHistory(chatId, 0L, 0, 25, false)
-                ).getOrNull() ?: continue
-
-                for (message in history.messages) {
-                    extractForwardedPhoto(message, allowedUserId, secondaryIds)?.let { collectedPhotos.add(it) }
-                    extractForwardedMedia(message, allowedUserId, secondaryIds)?.let { collected.add(it) }
-                }
-            }
-
-            if (collectedPhotos.isNotEmpty()) {
-                synchronized(photoLock) {
-                    for (photo in collectedPhotos) {
-                        photosByKey["${photo.chatId}_${photo.messageId}"] = photo
-                    }
-                }
-                collectedPhotos.filter { it.localPath == null }.forEach { photo ->
-                    requestArtworkDownloadIfNeeded(photo.fileId)
-                }
-            }
-
+        val itemsToIngest = if (unblockDismissed) {
+            extracted.forEach { catalogCache.unblockItem(it) }
+            extracted
+        } else {
             val dismissedIds = catalogCache.loadDismissedIds()
-            val filteredCollected = collected.filterNot { item ->
+            extracted.filterNot { item ->
                 val uid = item.uniqueFileId.trim()
                 (uid.isNotBlank() && "uid:$uid" in dismissedIds) ||
                     CatalogCacheRepository.fallbackContentKey(item) in dismissedIds
             }
+        }
+        if (itemsToIngest.isEmpty()) return
 
-            filteredCollected.forEach { item ->
-                if (item.thumbnailFileId != null && item.thumbnailPath == null) {
-                    requestArtworkDownloadIfNeeded(item.thumbnailFileId)
-                }
-            }
-
-            if (filteredCollected.isNotEmpty() || collectedPhotos.isNotEmpty()) {
-                val photosSnapshot = snapshotPhotos()
+        // 1. Immediately publish items into CatalogCacheRepository unless it's a single live UpdateNewMessage
+        //    For single live arrivals, pre-warm TMDB + Coil RAM cache first (capped at 1.2s) so it paints with poster on frame 1!
+        if (itemsToIngest.size == 1 && unblockDismissed) {
+            val single = itemsToIngest.first()
+            if (single.posterPath.isNullOrBlank()) {
+                val preloaded = kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                    metadataEnrichment.enrichAndPreloadBeforePublish(listOf(single))
+                } ?: itemsToIngest
                 updateAndPersistMediaItems { current ->
-                    val merged = if (filteredCollected.isNotEmpty()) mergeMediaItems(current, filteredCollected) else current
-                    PosterPairingEngine.pairPosters(merged, photosSnapshot)
+                    mergeMediaItems(current, preloaded)
                 }
+                val stillMissing = preloaded.filter { it.posterPath.isNullOrBlank() || it.clearLogoUrl.isNullOrBlank() }
+                if (stillMissing.isNotEmpty()) {
+                    triggerEnrichment(stillMissing)
+                }
+                return
             }
+        }
+
+        updateAndPersistMediaItems { current ->
+            mergeMediaItems(current, itemsToIngest)
+        }
+
+        // 2. Launch parallel live enrichment for any item missing a poster or ClearLogo
+        val currentMap = catalogCache.catalogMap.value
+        val needsEnrichment = itemsToIngest.mapNotNull { item ->
+            val key = item.uniqueFileId.trim().ifBlank { item.itemKey }
+            val existing = currentMap[key] ?: item
+            if (existing.posterPath.isNullOrBlank() || existing.clearLogoUrl.isNullOrBlank()) {
+                existing
+            } else {
+                null
+            }
+        }
+        if (needsEnrichment.isNotEmpty()) {
+            triggerEnrichment(needsEnrichment)
         }
     }
 
+    private fun loadInitialChatHistory(credentials: UserCredentials) {
+        scope.launch {
+            val chats = sendRequest(TdApi.GetChats(TdApi.ChatListMain(), 20)).getOrNull() ?: return@launch
+            val collectedMessages = coroutineScope {
+                chats.chatIds.map { chatId ->
+                    async {
+                        val chat = sendRequest(TdApi.GetChat(chatId)).getOrNull() ?: return@async emptyList()
+                        if (chat.type !is TdApi.ChatTypePrivate) return@async emptyList()
+                        val found = sendRequest(
+                            TdApi.SearchChatMessages(
+                                chatId,
+                                null,
+                                "",
+                                null,
+                                0L,
+                                0,
+                                100,
+                                TdApi.SearchMessagesFilterVideo()
+                            )
+                        ).getOrNull() ?: return@async emptyList()
+                        found.messages.toList()
+                    }
+                }.awaitAll().flatten()
+            }
+
+            ingestVideoMessages(collectedMessages, credentials, unblockDismissed = false)
+        }
+    }
+
+    private fun computeAuthFingerprint(credentials: UserCredentials): String {
+        val raw = "${credentials.authMode.name}:${credentials.apiId}:${credentials.botToken.trim()}:${credentials.phoneNumber.trim()}"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
     private fun configureVerbosity() {
-        val level = if (BuildConfig.DEBUG) 1 else 0
         runCatching {
-            Client.execute(TdApi.SetLogVerbosityLevel(level))
+            Client.execute(TdApi.SetLogVerbosityLevel(1))
         }
     }
 
@@ -529,21 +787,27 @@ class TdlibManager(context: Context) {
         configureVerbosity()
         databaseDir.mkdirs()
         filesDir.mkdirs()
+        android.util.Log.e("NyxTdlib", "Creating TDLib client (apiId=${credentials.apiId}, authMode=${credentials.authMode})")
 
         val newClient = Client.create(
             { obj -> handleUpdate(obj, credentials) },
             { error ->
+                android.util.Log.e("NyxTdlib", "TDLib update handler error: ${error.message}")
                 _connectionState.value = ConnectionState.Error(
                     error.message ?: "TDLib update handler error"
                 )
             },
             { error ->
+                android.util.Log.e("NyxTdlib", "TDLib client error: ${error.message}")
                 _connectionState.value = ConnectionState.Error(
                     error.message ?: "TDLib client error"
                 )
             }
         )
         client = newClient
+        newClient.send(
+            TdApi.SetOption("prefer_ipv6", TdApi.OptionValueBoolean(false))
+        ) { /* no-op */ }
         sendCurrentNetworkType()
     }
 
@@ -554,6 +818,7 @@ class TdlibManager(context: Context) {
             }
 
             is TdApi.UpdateConnectionState -> {
+                android.util.Log.e("NyxTdlib", "ConnectionState -> ${obj.state.javaClass.simpleName}")
                 _connectionStateText.value = when (obj.state) {
                     is TdApi.ConnectionStateReady -> "Ready"
                     is TdApi.ConnectionStateUpdating -> "Updating..."
@@ -574,31 +839,29 @@ class TdlibManager(context: Context) {
                     return
                 }
 
-                val photo = extractForwardedPhoto(obj.message, allowedUserId, secondaryIds)
-                if (photo != null) {
-                    synchronized(photoLock) {
-                        photosByKey["${photo.chatId}_${photo.messageId}"] = photo
-                    }
-                    if (photo.localPath == null) {
-                        requestArtworkDownloadIfNeeded(photo.fileId)
-                    } else {
-                        val photosSnapshot = snapshotPhotos()
-                        updateAndPersistMediaItems { current ->
-                            PosterPairingEngine.pairPosters(current, photosSnapshot)
-                        }
-                    }
-                    return
+                scope.launch {
+                    ingestVideoMessages(listOf(obj.message), credentials, unblockDismissed = true)
                 }
+            }
 
-                val mediaItem = extractForwardedMedia(obj.message, allowedUserId, secondaryIds) ?: return
-                catalogCache.unblockItem(mediaItem)
-                if (mediaItem.thumbnailFileId != null && mediaItem.thumbnailPath == null) {
-                    requestArtworkDownloadIfNeeded(mediaItem.thumbnailFileId)
+            is TdApi.UpdateMessageContent -> {
+                val allowedUserId = activeCredentials?.allowedUserId ?: credentials.allowedUserId
+                val secondaryIds = activeCredentials?.secondaryAllowedUserIds ?: credentials.secondaryAllowedUserIds
+                scope.launch {
+                    val message = sendRequest(TdApi.GetMessage(obj.chatId, obj.messageId)).getOrNull() ?: return@launch
+                    val senderUserId = (message.senderId as? TdApi.MessageSenderUser)?.userId ?: 0L
+                    if (!isSenderAuthorized(senderUserId, allowedUserId, secondaryIds)) return@launch
+                    ingestVideoMessages(listOf(message), credentials, unblockDismissed = true)
                 }
-                val photosSnapshot = snapshotPhotos()
-                updateAndPersistMediaItems { current ->
-                    val merged = mergeMediaItems(current, listOf(mediaItem))
-                    PosterPairingEngine.pairPosters(merged, photosSnapshot)
+            }
+
+            is TdApi.UpdateSpeedLimitNotification -> {
+                speedLimitEventCount.incrementAndGet()
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.i(
+                        "NyxBench",
+                        "UpdateSpeedLimitNotification isUpload=${obj.isUpload}"
+                    )
                 }
             }
 
@@ -607,13 +870,9 @@ class TdlibManager(context: Context) {
                 onFileUpdateListener?.invoke(obj.file)
                 val local = obj.file.local
                 if (local != null && local.isDownloadingActive &&
-                    obj.file.id !in requestedArtworkFileIds &&
                     isFileTransferAuthorized?.invoke(obj.file.id, obj.file.remote?.uniqueId) == false
                 ) {
                     client?.send(TdApi.CancelDownloadFile(obj.file.id, false)) { /* no-op */ }
-                }
-                if (local != null && local.isDownloadingCompleted && local.path.isNotBlank()) {
-                    onArtworkFileCompleted(obj.file.id, local.path)
                 }
             }
         }
@@ -623,6 +882,7 @@ class TdlibManager(context: Context) {
         state: TdApi.AuthorizationState,
         credentials: UserCredentials
     ) {
+        android.util.Log.e("NyxTdlib", "AuthorizationState -> ${state.javaClass.simpleName}")
         val activeClient = client ?: return
         when (state) {
             is TdApi.AuthorizationStateWaitTdlibParameters -> {
@@ -631,7 +891,7 @@ class TdlibManager(context: Context) {
                     useTestDc = false
                     databaseDirectory = databaseDir.absolutePath
                     filesDirectory = filesDir.absolutePath
-                    databaseEncryptionKey = ByteArray(0)
+                    databaseEncryptionKey = activeDbEncryptionKey
                     useFileDatabase = true
                     useChatInfoDatabase = true
                     useMessageDatabase = true
@@ -645,17 +905,35 @@ class TdlibManager(context: Context) {
                 }
                 activeClient.send(parameters) { result ->
                     if (result is TdApi.Error) {
-                        _connectionState.value = ConnectionState.Error(
-                            formatTdError(result)
-                        )
+                        val msg = result.message.orEmpty()
+                        if (activeDbEncryptionKey.isNotEmpty() &&
+                            (msg.contains("key", ignoreCase = true) || msg.contains("decrypt", ignoreCase = true))
+                        ) {
+                            databaseDir.deleteRecursively()
+                            activeClient.send(parameters) { retryResult ->
+                                if (retryResult is TdApi.Error) {
+                                    _connectionState.value = ConnectionState.Error(formatTdError(retryResult))
+                                }
+                            }
+                        } else {
+                            _connectionState.value = ConnectionState.Error(formatTdError(result))
+                        }
                     }
                 }
             }
 
             is TdApi.AuthorizationStateWaitPhoneNumber -> {
                 _connectionState.value = ConnectionState.Connecting
-                activeClient.send(TdApi.CheckAuthenticationBotToken(credentials.botToken)) { result ->
+                _authPromptState.value = AuthPromptState.None
+                val authRequest: TdApi.Function<TdApi.Ok> = if (credentials.authMode == AuthMode.PHONE) {
+                    TdApi.SetAuthenticationPhoneNumber(credentials.phoneNumber, null)
+                } else {
+                    TdApi.CheckAuthenticationBotToken(credentials.botToken)
+                }
+                activeClient.send(authRequest) { result ->
+                    android.util.Log.e("NyxTdlib", "AuthRequest result -> ${result.javaClass.simpleName}")
                     if (result is TdApi.Error) {
+                        android.util.Log.e("NyxTdlib", "AuthRequest error: ${result.code} ${result.message}")
                         _connectionState.value = ConnectionState.Error(
                             formatTdError(result)
                         )
@@ -663,7 +941,18 @@ class TdlibManager(context: Context) {
                 }
             }
 
+            is TdApi.AuthorizationStateWaitCode -> {
+                _connectionState.value = ConnectionState.Connecting
+                _authPromptState.value = AuthPromptState.WaitCode()
+            }
+
+            is TdApi.AuthorizationStateWaitPassword -> {
+                _connectionState.value = ConnectionState.Connecting
+                _authPromptState.value = AuthPromptState.WaitPassword(state.passwordHint.orEmpty())
+            }
+
             is TdApi.AuthorizationStateReady -> {
+                _authPromptState.value = AuthPromptState.None
                 _connectionState.value = ConnectionState.Connected
                 sendNetworkType(TdApi.NetworkTypeWiFi())
                 activeClient.send(
@@ -675,6 +964,11 @@ class TdlibManager(context: Context) {
                 activeClient.send(
                     TdApi.SetOption("disable_persistent_network_statistics", TdApi.OptionValueBoolean(true))
                 ) { /* no-op */ }
+                activeClient.send(TdApi.GetOption("main_dc_id")) { opt ->
+                    if (opt is TdApi.OptionValueInteger) {
+                        mainDcId.set(opt.value.toInt())
+                    }
+                }
                 loadInitialChatHistory(credentials)
             }
 
@@ -820,10 +1114,6 @@ class TdlibManager(context: Context) {
                     if (!MediaSecurityValidator.isAllowedVideoMetadata(rawName, rawMime)) {
                         return null
                     }
-                    val thumbFile = video.thumbnail?.file
-                    val thumbPath = thumbFile?.local
-                        ?.takeIf { it.isDownloadingCompleted && it.path.isNotBlank() }
-                        ?.path
                     ForwardedMediaItem(
                         chatId = message.chatId,
                         messageId = message.id,
@@ -833,8 +1123,6 @@ class TdlibManager(context: Context) {
                         mimeType = rawMime,
                         senderUserId = senderUserId,
                         receivedAtEpochSec = message.date,
-                        thumbnailFileId = thumbFile?.id,
-                        thumbnailPath = thumbPath,
                         mediaAlbumId = message.mediaAlbumId,
                         caption = content.caption?.text.orEmpty(),
                         remoteFileId = file.remote?.id.orEmpty(),
@@ -850,10 +1138,6 @@ class TdlibManager(context: Context) {
                     if (!MediaSecurityValidator.isAllowedVideoMetadata(rawName, rawMime)) {
                         return null
                     }
-                    val thumbFile = document.thumbnail?.file
-                    val thumbPath = thumbFile?.local
-                        ?.takeIf { it.isDownloadingCompleted && it.path.isNotBlank() }
-                        ?.path
                     ForwardedMediaItem(
                         chatId = message.chatId,
                         messageId = message.id,
@@ -863,8 +1147,6 @@ class TdlibManager(context: Context) {
                         mimeType = rawMime,
                         senderUserId = senderUserId,
                         receivedAtEpochSec = message.date,
-                        thumbnailFileId = thumbFile?.id,
-                        thumbnailPath = thumbPath,
                         mediaAlbumId = message.mediaAlbumId,
                         caption = content.caption?.text.orEmpty(),
                         remoteFileId = file.remote?.id.orEmpty(),

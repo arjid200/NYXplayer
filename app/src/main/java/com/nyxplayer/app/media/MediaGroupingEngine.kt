@@ -37,7 +37,9 @@ data class SeriesFolder(
     val totalEpisodes: Int,
     val totalSizeBytes: Long,
     override val sortTimestamp: Int,
-    val posterPath: String? = null
+    val posterPath: String? = null,
+    val backdropUrl: String? = null,
+    val clearLogoUrl: String? = null
 ) : MediaLibraryEntry
 
 @Immutable
@@ -74,7 +76,7 @@ object MediaGroupingEngine {
     private val LEADING_BRACKET_TAG = Regex("""^(\[[^\]]*\]|\([^\)]*\))[\s._\-]*""")
     private val BRACKET_CONTENT = Regex("""[\[\(][^\]\)]*[\]\)]""")
     private val TECH_TAGS = Regex(
-        """(?i)\b(2160p|1080p|720p|480p|4k|uhd|hdr10\+?|hdr|dv|x264|x265|h\.?264|h\.?265|hevc|av1|web[\s._\-]?dl|webrip|web|bluray|bdrip|brrip|hdrip|dvdrip|10bit|8bit|aac\d?\.?\d?|ddp\d?\.?\d?|ac3|dts|atmos|psa|yify|rarbg|repack|proper|extended|remastered|imax)\b.*$"""
+        """(?i)\b(ds4k|sdr|hdr10\+?|hdr|dv|dolby[\s._\-]?vision|hq|hd|uhd|fhd|4k|2k|8k|2160p|1080p|720p|480p|10[\s._\-]?bit|8[\s._\-]?bit|imax|remastered|extended|unrated|directors[\s._\-]?cut|theatrical|web[\s._\-]?dl|webdl|webrip|web|bluray|bdrip|brrip|dvdrip|hdrip|hdtv|cam|ts|tc|predvd|x264|x265|h\.?264|h\.?265|hevc|av1|aac\d?\.?\d?|ddp\d?\.?\d?|ddp|ac3|eac3|dts|atmos|truehd|flac|mp3|esub|esubs|hc|malayalam|tamil|hindi|telugu|kannada|english|korean|japanese|spanish|french|dual[\s._\-]?audio|multi[\s._\-]?audio|multi|dubbed|subbed|org|original|psa|yify|rarbg|repack|proper)\b.*$"""
     )
     private val MULTI_SPACE = Regex("""\s+""")
 
@@ -163,8 +165,8 @@ object MediaGroupingEngine {
                 }
 
             val seriesPoster = episodes.firstNotNullOfOrNull { it.item.posterPath?.takeIf(String::isNotBlank) }
-                ?: episodes.firstNotNullOfOrNull { it.item.thumbnailPath?.takeIf(String::isNotBlank) }
-                ?: episodes.firstNotNullOfOrNull { it.item.extractedFramePath?.takeIf(String::isNotBlank) }
+            val seriesBackdrop = episodes.firstNotNullOfOrNull { it.item.backdropUrl?.takeIf(String::isNotBlank) }
+            val seriesLogo = episodes.firstNotNullOfOrNull { it.item.clearLogoUrl?.takeIf(String::isNotBlank) }
 
             SeriesFolder(
                 seriesTitle = displayTitleByKey[key] ?: key,
@@ -172,7 +174,9 @@ object MediaGroupingEngine {
                 totalEpisodes = episodes.size,
                 totalSizeBytes = episodes.sumOf { it.item.fileSize },
                 sortTimestamp = episodes.maxOfOrNull { it.item.receivedAtEpochSec } ?: 0,
-                posterPath = seriesPoster
+                posterPath = seriesPoster,
+                backdropUrl = seriesBackdrop,
+                clearLogoUrl = seriesLogo
             )
         }
 
@@ -243,8 +247,6 @@ object MediaGroupingEngine {
 
     fun resolveArtworkPath(item: ForwardedMediaItem): String? {
         return item.posterPath?.takeIf { it.isNotBlank() }
-            ?: item.thumbnailPath?.takeIf { it.isNotBlank() }
-            ?: item.extractedFramePath?.takeIf { it.isNotBlank() }
     }
 
     fun resolveEntryAndSeason(

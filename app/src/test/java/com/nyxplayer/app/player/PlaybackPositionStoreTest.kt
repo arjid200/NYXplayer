@@ -68,4 +68,19 @@ class PlaybackPositionStoreTest {
         store.saveProgress(item, positionMs = 2_500L, durationMs = 7_200_000L)
         assertFalse(PlaybackPositionStore.isEligibleForContinueWatching(store.getProgress(item)))
     }
+
+    @Test
+    fun saveZeroPosition_doesNotOverwriteExistingContinueWatching() {
+        val file = File(tempFolder.root, "positions4.properties")
+        val store = PlaybackPositionStore(file)
+        val item = sampleItem("Interstellar.2014.1080p.mkv")
+
+        store.saveProgress(item, positionMs = 1_200_000L, durationMs = 7_200_000L)
+        store.saveProgress(item, positionMs = 0L, durationMs = 7_200_000L)
+
+        val progress = store.getProgress(item)
+        assertNotNull(progress)
+        assertEquals(1_200_000L, progress!!.positionMs)
+        assertTrue(PlaybackPositionStore.isEligibleForContinueWatching(progress))
+    }
 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -78,6 +80,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.nyxplayer.app.ui.theme.AppleTvColors
 import com.nyxplayer.app.ui.theme.NyxTextStyles
+import com.nyxplayer.app.ui.theme.frostedGlass
 
 @Composable
 fun MoviesTabScreen(
@@ -98,12 +101,9 @@ fun MoviesTabScreen(
 
     val filteredMovies = remember(movies, selectedResFilter) {
         when (selectedResFilter) {
-            "4K" -> movies.filter {
-                val n = it.item.fileName
-                n.contains("2160p", true) || n.contains("4K", true) || n.contains("UHD", true)
-            }
-            "1080p" -> movies.filter { it.item.fileName.contains("1080p", true) }
-            "720p" -> movies.filter { it.item.fileName.contains("720p", true) }
+            "4K" -> movies.filter { EtaFormatter.resolveResolution(it.item.fileName) == "4K" }
+            "1080p" -> movies.filter { EtaFormatter.resolveResolution(it.item.fileName) == "1080p" }
+            "720p" -> movies.filter { EtaFormatter.resolveResolution(it.item.fileName) == "720p" }
             else -> movies
         }
     }
@@ -304,6 +304,7 @@ private enum class LibrarySegment(val label: String) {
     ALL("All Catalog")
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LibraryTabScreen(
     localFiles: List<LocalMediaFile>,
@@ -318,6 +319,7 @@ fun LibraryTabScreen(
     onPauseDownload: (String) -> Unit,
     onCancelDownload: (String) -> Unit = {},
     onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
+    onRemoveCatalogItems: (List<ForwardedMediaItem>, Boolean) -> Unit = { _, _ -> },
     onOpenDetail: (MediaLibraryEntry, Int?) -> Unit,
     bottomBarPadding: PaddingValues,
     modifier: Modifier = Modifier,
@@ -330,47 +332,140 @@ fun LibraryTabScreen(
     var segment by rememberSaveable { mutableStateOf(LibrarySegment.DOWNLOADED) }
     val totalLocalBytes = remember(localFiles) { localFiles.sumOf { it.sizeBytes } }
 
-    Column(
+    var isLibrarySelectionMode by rememberSaveable { mutableStateOf(false) }
+    var selectedLibraryKeys by remember { mutableStateOf(emptySet<String>()) }
+    var pendingCancelItem by remember { mutableStateOf<ForwardedMediaItem?>(null) }
+
+    pendingCancelItem?.let { itemToCancel ->
+        CancelDownloadConfirmDialog(
+            fileName = itemToCancel.fileName,
+            onConfirm = {
+                pendingCancelItem = null
+                onCancelDownload(itemToCancel.itemKey)
+            },
+            onDismiss = { pendingCancelItem = null }
+        )
+    }
+
+    fun toggleLibraryKey(key: String) {
+        selectedLibraryKeys = if (key in selectedLibraryKeys) {
+            selectedLibraryKeys - key
+        } else {
+            selectedLibraryKeys + key
+        }
+    }
+
+    fun enterLibrarySelection(key: String) {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        isLibrarySelectionMode = true
+        selectedLibraryKeys = selectedLibraryKeys + key
+    }
+
+    val currentSegmentKeys: List<String> = when (segment) {
+        LibrarySegment.DOWNLOADED -> localFiles.map { "local:${it.mediaStoreUri}" }
+        LibrarySegment.DOWNLOADING -> activeDownloadTasks.map { "dl:${it.first.itemKey}" }
+        LibrarySegment.ALL -> emptyList()
+    }
+    val allCurrentSelected = currentSegmentKeys.isNotEmpty() &&
+        currentSegmentKeys.all { it in selectedLibraryKeys }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(AppleTvColors.Background)
-            .statusBarsPadding()
     ) {
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .statusBarsPadding()
         ) {
-            Text(
-                text = "Library",
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold,
-                color = AppleTvColors.TextPrimary
-            )
-            Surface(
-                onClick = onRescanFolder,
-                shape = RoundedCornerShape(50),
-                color = AppleTvColors.CardSurface,
-                border = BorderStroke(0.5.dp, AppleTvColors.FrostedBorder),
-                modifier = Modifier.bounceClick(targetScale = 0.94f)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(
+                    text = "Library",
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AppleTvColors.TextPrimary
+                )
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Refresh,
-                        contentDescription = "Rescan Folder",
-                        tint = AppleTvColors.TextPrimary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text("Rescan", fontSize = 12.sp, color = AppleTvColors.TextPrimary)
+                    if (isLibrarySelectionMode && currentSegmentKeys.isNotEmpty()) {
+                        Surface(
+                            onClick = {
+                                selectedLibraryKeys = if (allCurrentSelected) {
+                                    selectedLibraryKeys - currentSegmentKeys.toSet()
+                                } else {
+                                    selectedLibraryKeys + currentSegmentKeys
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = AppleTvColors.CardSurface,
+                            border = BorderStroke(0.5.dp, AppleTvColors.FrostedBorder),
+                            modifier = Modifier.bounceClick(targetScale = 0.94f)
+                        ) {
+                            Text(
+                                text = if (allCurrentSelected) "Deselect All" else "Select All",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppleTvColors.TextPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    if (segment != LibrarySegment.ALL) {
+                        Surface(
+                            onClick = {
+                                if (isLibrarySelectionMode) {
+                                    isLibrarySelectionMode = false
+                                    selectedLibraryKeys = emptySet()
+                                } else {
+                                    isLibrarySelectionMode = true
+                                }
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = if (isLibrarySelectionMode) AppleTvColors.TextPrimary else AppleTvColors.CardSurface,
+                            border = BorderStroke(0.5.dp, AppleTvColors.FrostedBorder),
+                            modifier = Modifier.bounceClick(targetScale = 0.94f)
+                        ) {
+                            Text(
+                                text = if (isLibrarySelectionMode) "Done" else "Select",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isLibrarySelectionMode) AppleTvColors.Background else AppleTvColors.TextPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onRescanFolder,
+                        shape = RoundedCornerShape(50),
+                        color = AppleTvColors.CardSurface,
+                        border = BorderStroke(0.5.dp, AppleTvColors.FrostedBorder),
+                        modifier = Modifier.bounceClick(targetScale = 0.94f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Rescan Folder",
+                                tint = AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text("Rescan", fontSize = 12.sp, color = AppleTvColors.TextPrimary)
+                        }
+                    }
                 }
             }
-        }
 
         // Folder Storage Summary Pill
         Surface(
@@ -462,13 +557,25 @@ fun LibraryTabScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(localFiles, key = { it.mediaStoreUri.toString() }) { local ->
+                            val selKey = "local:${local.mediaStoreUri}"
+                            val isSelected = selKey in selectedLibraryKeys
                             Surface(
-                                onClick = { onPlayLocalFile(local) },
                                 shape = RoundedCornerShape(12.dp),
                                 color = AppleTvColors.CardSurface,
+                                border = if (isSelected) BorderStroke(1.dp, AppleTvColors.TextPrimary) else null,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .bounceClick(targetScale = 0.98f)
+                                    .bounceClick(targetScale = if (isSelected) 0.96f else 0.98f)
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isLibrarySelectionMode) {
+                                                toggleLibraryKey(selKey)
+                                            } else {
+                                                onPlayLocalFile(local)
+                                            }
+                                        },
+                                        onLongClick = { enterLibrarySelection(selKey) }
+                                    )
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
@@ -526,13 +633,17 @@ fun LibraryTabScreen(
                                             )
                                         }
                                     }
-                                    IconButton(onClick = { onDeleteLocalFile(local) }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Delete",
-                                            tint = AppleTvColors.TextSecondary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
+                                    if (isLibrarySelectionMode) {
+                                        AppleTvSelectionBadge(isSelected = selKey in selectedLibraryKeys)
+                                    } else {
+                                        IconButton(onClick = { onDeleteLocalFile(local) }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Delete",
+                                                tint = AppleTvColors.TextSecondary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -558,17 +669,28 @@ fun LibraryTabScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(activeDownloadTasks, key = { it.first.itemKey }) { (item, task) ->
+                            val selKey = "dl:${item.itemKey}"
+                            val isSelected = selKey in selectedLibraryKeys
                             val isActive = task.status is DownloadStatus.Downloading ||
                                 task.status is DownloadStatus.Reconnecting ||
                                 task.status is DownloadStatus.FloodWait
                             Surface(
-                                onClick = {
-                                    val (entry, season) = MediaGroupingEngine.resolveEntryAndSeason(item, groupedLibrary)
-                                    onOpenDetail(entry, season)
-                                },
                                 shape = RoundedCornerShape(12.dp),
                                 color = AppleTvColors.CardSurface,
-                                modifier = Modifier.fillMaxWidth()
+                                border = if (isSelected) BorderStroke(1.dp, AppleTvColors.TextPrimary) else null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isLibrarySelectionMode) {
+                                                toggleLibraryKey(selKey)
+                                            } else {
+                                                val (entry, season) = MediaGroupingEngine.resolveEntryAndSeason(item, groupedLibrary)
+                                                onOpenDetail(entry, season)
+                                            }
+                                        },
+                                        onLongClick = { enterLibrarySelection(selKey) }
+                                    )
                             ) {
                                 Column(
                                     modifier = Modifier.padding(14.dp),
@@ -588,60 +710,73 @@ fun LibraryTabScreen(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            if (isActive && task.speedBytesPerSec > 0L) {
+                                        if (isLibrarySelectionMode) {
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            AppleTvSelectionBadge(isSelected = isSelected)
+                                        } else {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
                                                 Surface(
-                                                    shape = RoundedCornerShape(50),
-                                                    color = AppleTvColors.CyanAccent.copy(alpha = 0.16f)
+                                                    onClick = {
+                                                        if (isActive) onPauseDownload(item.itemKey)
+                                                        else onStartOrResumeDownload(item)
+                                                    },
+                                                    shape = CircleShape,
+                                                    color = if (isActive) AppleTvColors.GlassButtonBg else AppleTvColors.CyanAccent.copy(alpha = 0.22f),
+                                                    border = BorderStroke(
+                                                        0.5.dp,
+                                                        if (isActive) AppleTvColors.FrostedBorder else AppleTvColors.CyanAccent.copy(alpha = 0.55f)
+                                                    ),
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .bounceClick(targetScale = 0.92f)
                                                 ) {
-                                                    Text(
-                                                        text = "${formatFileSize(task.speedBytesPerSec)}/s",
-                                                        style = NyxTextStyles.TabularMono.copy(
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = AppleTvColors.CyanAccent
-                                                        ),
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                                    )
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = if (isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                                            contentDescription = if (isActive) "Pause" else "Resume",
+                                                            tint = if (isActive) AppleTvColors.TextPrimary else AppleTvColors.CyanAccent,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
                                                 }
-                                            }
-                                            IconButton(
-                                                onClick = {
-                                                    if (isActive) onPauseDownload(item.itemKey)
-                                                    else onStartOrResumeDownload(item)
-                                                },
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (isActive) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                    contentDescription = if (isActive) "Pause" else "Resume",
-                                                    tint = AppleTvColors.TextPrimary
-                                                )
-                                            }
-                                            IconButton(
-                                                onClick = { onCancelDownload(item.itemKey) },
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = "Cancel",
-                                                    tint = AppleTvColors.ErrorRed,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
+                                                Surface(
+                                                    onClick = { pendingCancelItem = item },
+                                                    enabled = !isActive,
+                                                    shape = CircleShape,
+                                                    color = if (isActive) Color.White.copy(alpha = 0.04f) else AppleTvColors.ErrorRed.copy(alpha = 0.16f),
+                                                    border = BorderStroke(
+                                                        0.5.dp,
+                                                        if (isActive) Color.White.copy(alpha = 0.08f) else AppleTvColors.ErrorRed.copy(alpha = 0.45f)
+                                                    ),
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .then(if (isActive) Modifier else Modifier.bounceClick(targetScale = 0.92f))
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Close,
+                                                            contentDescription = "Cancel",
+                                                            tint = if (isActive) AppleTvColors.TextSecondary.copy(alpha = 0.35f) else AppleTvColors.ErrorRed,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                    FluidDownloadProgressBar(
-                                        progress = task.progress,
-                                        color = AppleTvColors.TextPrimary,
-                                        trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.25f),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(3.dp)
-                                    )
+                                    androidx.compose.runtime.key(item.itemKey) {
+                                        FluidDownloadProgressBar(
+                                            progress = task.progress,
+                                            color = AppleTvColors.TextPrimary,
+                                            trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.25f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(3.dp)
+                                        )
+                                    }
                                     val pctText = String.format(java.util.Locale.US, "%.1f%%", task.progress * 100f)
                                     val bytesText = "${formatFileSize(task.downloadedBytes)} / ${formatFileSize(item.fileSize)}"
                                     val statusText = when (task.status) {
@@ -765,6 +900,68 @@ fun LibraryTabScreen(
                 }
             }
         }
+        }
+
+        if (isLibrarySelectionMode && selectedLibraryKeys.isNotEmpty()) {
+            val selectedCount = selectedLibraryKeys.size
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .fillMaxWidth()
+                    .height(60.dp)
+                    .frostedGlass(CircleShape)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Cancel",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = AppleTvColors.TextPrimary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            isLibrarySelectionMode = false
+                            selectedLibraryKeys = emptySet()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+                Text(
+                    text = "$selectedCount Selected",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleTvColors.TextPrimary
+                )
+                Surface(
+                    onClick = {
+                        val selectedLocals = localFiles.filter { "local:${it.mediaStoreUri}" in selectedLibraryKeys }
+                        val selectedDownloading = activeDownloadTasks
+                            .map { it.first }
+                            .filter { "dl:${it.itemKey}" in selectedLibraryKeys }
+                        selectedLocals.forEach { onDeleteLocalFile(it) }
+                        if (selectedDownloading.isNotEmpty()) {
+                            onRemoveCatalogItems(selectedDownloading, true)
+                        }
+                        selectedLibraryKeys = emptySet()
+                        isLibrarySelectionMode = false
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = AppleTvColors.ErrorRed,
+                    modifier = Modifier.bounceClick(targetScale = 0.94f)
+                ) {
+                    Text(
+                        text = "Delete ($selectedCount)",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppleTvColors.TextPrimary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -791,6 +988,16 @@ fun SearchTabScreen(
             val matchesTag = when (selectedTag) {
                 "Series" -> entry is SeriesFolder
                 "All" -> true
+                "4K", "1080p" -> when (entry) {
+                    is MovieEntry -> EtaFormatter.resolveResolution(entry.item.fileName) == selectedTag
+                    is SeriesFolder -> entry.seasons.flatMap { it.episodes }
+                        .any { EtaFormatter.resolveResolution(it.item.fileName) == selectedTag }
+                }
+                "HEVC" -> when (entry) {
+                    is MovieEntry -> "HEVC" in EtaFormatter.extractTechnicalTags(entry.item.fileName)
+                    is SeriesFolder -> entry.seasons.flatMap { it.episodes }
+                        .any { "HEVC" in EtaFormatter.extractTechnicalTags(it.item.fileName) }
+                }
                 else -> when (entry) {
                     is MovieEntry -> entry.item.fileName.contains(selectedTag, ignoreCase = true)
                     is SeriesFolder -> entry.seasons.flatMap { it.episodes }
@@ -916,7 +1123,7 @@ fun SearchTabScreen(
             )
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 150.dp),
+                columns = GridCells.Adaptive(minSize = 115.dp),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
@@ -932,24 +1139,26 @@ fun SearchTabScreen(
                 ) { entry ->
                     when (entry) {
                         is MovieEntry -> {
-                            AppleTvLandscapeCard(
+                            AppleTvPortraitPosterCard(
                                 title = entry.cleanTitle,
                                 subtitle = formatFileSize(entry.item.fileSize),
                                 badgeText = EtaFormatter.extractTechnicalTags(entry.item.fileName).firstOrNull(),
                                 artworkPath = MediaGroupingEngine.resolveArtworkPath(entry.item),
+                                cacheKey = entry.item.uniqueFileId.ifBlank { entry.item.itemKey },
                                 isSaved = ChunkDownloadManager.lookupTaskState(downloads, entry.item)?.status is DownloadStatus.Completed,
                                 onClick = { onOpenDetail(entry, null) },
-                                modifier = Modifier.fillMaxWidth()
+                                fillWidth = true
                             )
                         }
                         is SeriesFolder -> {
-                            AppleTvLandscapeCard(
+                            AppleTvPortraitPosterCard(
                                 title = entry.seriesTitle,
                                 subtitle = "${entry.seasons.size}S • ${entry.totalEpisodes} Eps",
                                 badgeText = "SERIES",
                                 artworkPath = entry.posterPath,
+                                cacheKey = "series_${entry.seriesTitle}",
                                 onClick = { onOpenDetail(entry, null) },
-                                modifier = Modifier.fillMaxWidth()
+                                fillWidth = true
                             )
                         }
                     }

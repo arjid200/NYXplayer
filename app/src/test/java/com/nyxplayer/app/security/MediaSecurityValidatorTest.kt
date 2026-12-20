@@ -29,12 +29,14 @@ class MediaSecurityValidatorTest {
 
         val allowed = listOf(
             "Movie.2024.1080p.mp4" to "video/mp4",
+            "Movie.2024.1080p" to "video/mp4",
             "Show.S01E01.mkv" to "video/x-matroska",
             "clip.webm" to "video/webm",
             "classic.avi" to "video/x-msvideo",
             "camera.mov" to "video/quicktime",
             "apple.m4v" to "video/x-m4v",
             "stream.ts" to "video/mp2t",
+            "bluray.m2ts" to "application/octet-stream",
             "legacy.flv" to "video/x-flv"
         )
         for ((name, mime) in allowed) {

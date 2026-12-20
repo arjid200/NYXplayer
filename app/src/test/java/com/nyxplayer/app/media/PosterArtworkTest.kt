@@ -48,14 +48,14 @@ class PosterArtworkTest {
             thumbnailPath = "/cache/thumb.jpg",
             extractedFramePath = "/cache/frame.jpg"
         )
-        assertEquals("/cache/thumb.jpg", MediaGroupingEngine.resolveArtworkPath(thumbAndFrame))
+        assertNull(MediaGroupingEngine.resolveArtworkPath(thumbAndFrame))
 
         val frameOnly = sampleItem(
             posterPath = "",
             thumbnailPath = null,
             extractedFramePath = "/cache/frame.jpg"
         )
-        assertEquals("/cache/frame.jpg", MediaGroupingEngine.resolveArtworkPath(frameOnly))
+        assertNull(MediaGroupingEngine.resolveArtworkPath(frameOnly))
 
         val nonePresent = sampleItem()
         assertNull(MediaGroupingEngine.resolveArtworkPath(nonePresent))

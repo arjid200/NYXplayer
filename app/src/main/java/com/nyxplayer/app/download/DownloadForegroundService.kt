@@ -187,6 +187,7 @@ class DownloadForegroundService : Service() {
     }
 
     private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
             CHANNEL_ID,
             "Media Downloads",

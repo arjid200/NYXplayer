@@ -1,0 +1,72 @@
+cmake_minimum_required(VERSION 3.22.1)
+project("nyxsecrets")
+
+add_library(nyxsecrets SHARED
+    native_secrets.cpp
+)
+
+if(NOT DEFINED NYX_IS_RELEASE)
+    set(NYX_IS_RELEASE 0)
+endif()
+
+if(NOT DEFINED NYX_RELEASE_CERT_SHA256)
+    set(NYX_RELEASE_CERT_SHA256 "")
+endif()
+
+if(NOT DEFINED NYX_TG_API_ID_LEN)
+    set(NYX_TG_API_ID_LEN 0)
+    set(NYX_TG_API_ID_BYTES 0x00)
+endif()
+if(NOT DEFINED NYX_TG_API_HASH_LEN)
+    set(NYX_TG_API_HASH_LEN 0)
+    set(NYX_TG_API_HASH_BYTES 0x00)
+endif()
+if(NOT DEFINED NYX_TG_BOT_TOKEN_LEN)
+    set(NYX_TG_BOT_TOKEN_LEN 0)
+    set(NYX_TG_BOT_TOKEN_BYTES 0x00)
+endif()
+if(NOT DEFINED NYX_TG_LEGACY_BOT_TOKEN_LEN)
+    set(NYX_TG_LEGACY_BOT_TOKEN_LEN 0)
+    set(NYX_TG_LEGACY_BOT_TOKEN_BYTES 0x00)
+endif()
+if(NOT DEFINED NYX_TG_ALLOWED_USER_ID_LEN)
+    set(NYX_TG_ALLOWED_USER_ID_LEN 0)
+    set(NYX_TG_ALLOWED_USER_ID_BYTES 0x00)
+endif()
+
+target_compile_definitions(nyxsecrets PRIVATE
+    NYX_XOR_MASK=${NYX_XOR_MASK}
+    NYX_TMDB_LEN=${NYX_TMDB_LEN}
+    NYX_FANART_LEN=${NYX_FANART_LEN}
+    NYX_TMDB_BYTES=${NYX_TMDB_BYTES}
+    NYX_FANART_BYTES=${NYX_FANART_BYTES}
+    NYX_TG_API_ID_LEN=${NYX_TG_API_ID_LEN}
+    NYX_TG_API_HASH_LEN=${NYX_TG_API_HASH_LEN}
+    NYX_TG_BOT_TOKEN_LEN=${NYX_TG_BOT_TOKEN_LEN}
+    NYX_TG_LEGACY_BOT_TOKEN_LEN=${NYX_TG_LEGACY_BOT_TOKEN_LEN}
+    NYX_TG_ALLOWED_USER_ID_LEN=${NYX_TG_ALLOWED_USER_ID_LEN}
+    NYX_TG_API_ID_BYTES=${NYX_TG_API_ID_BYTES}
+    NYX_TG_API_HASH_BYTES=${NYX_TG_API_HASH_BYTES}
+    NYX_TG_BOT_TOKEN_BYTES=${NYX_TG_BOT_TOKEN_BYTES}
+    NYX_TG_LEGACY_BOT_TOKEN_BYTES=${NYX_TG_LEGACY_BOT_TOKEN_BYTES}
+    NYX_TG_ALLOWED_USER_ID_BYTES=${NYX_TG_ALLOWED_USER_ID_BYTES}
+    NYX_IS_RELEASE=${NYX_IS_RELEASE}
+    NYX_RELEASE_CERT_SHA256="${NYX_RELEASE_CERT_SHA256}"
+)
+
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    target_compile_options(nyxsecrets PRIVATE
+        -O2
+        -fvisibility=hidden
+        -ffunction-sections
+        -fdata-sections
+    )
+    target_link_options(nyxsecrets PRIVATE
+        -Wl,-s
+        -Wl,--gc-sections
+    )
+endif()
+
+target_link_libraries(nyxsecrets
+    log
+)

@@ -31,6 +31,12 @@ data class PlaybackProgress(
         get() = if (durationMs > 0L) (durationMs - positionMs).coerceAtLeast(0L) else 0L
 }
 
+@Immutable
+data class SubtitleTimingMemory(
+    val offsetMs: Long = 0L,
+    val fpsDriftMode: FpsDriftMode = FpsDriftMode.NONE
+)
+
 class PlaybackPositionStore(
     private val storeFile: File
 ) {
@@ -40,8 +46,11 @@ class PlaybackPositionStore(
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ioLock = Any()
+    private val timingIoLock = Any()
+    private val timingStoreFile = File(storeFile.parentFile ?: File("."), SUBTITLE_TIMING_FILE_NAME)
     private val _progressMap = MutableStateFlow<Map<String, PlaybackProgress>>(loadAllFromDisk())
     val progressMap: StateFlow<Map<String, PlaybackProgress>> = _progressMap.asStateFlow()
+    private val _subtitleTimingMap = MutableStateFlow<Map<String, SubtitleTimingMemory>>(loadSubtitleTimingFromDisk())
 
     fun getProgress(item: ForwardedMediaItem): PlaybackProgress? {
         val key = keyFor(item)
@@ -51,9 +60,9 @@ class PlaybackPositionStore(
     fun saveProgress(item: ForwardedMediaItem, positionMs: Long, durationMs: Long) {
         if (positionMs < MIN_WATCHED_MS && durationMs <= 0L) return
         val key = keyFor(item)
-        val existing = _progressMap.value[key]
         val completed = isNearEndOrCompleted(positionMs, durationMs)
-        if (positionMs < MIN_WATCHED_MS && !completed && existing == null) return
+        // Never clobber an existing Continue Watching position with < 5s (e.g. if user backs out while buffering at 0:00).
+        if (positionMs < MIN_WATCHED_MS && !completed) return
 
         val entry = PlaybackProgress(
             key = key,
@@ -81,6 +90,74 @@ class PlaybackPositionStore(
         val updated = _progressMap.value + (key to entry)
         _progressMap.value = updated
         persistAsync(updated)
+    }
+
+    fun getSubtitleTiming(item: ForwardedMediaItem): SubtitleTimingMemory {
+        val key = subtitleTimingKeyFor(item)
+        return _subtitleTimingMap.value[key] ?: SubtitleTimingMemory()
+    }
+
+    fun saveSubtitleTiming(
+        item: ForwardedMediaItem,
+        offsetMs: Long,
+        fpsDriftMode: FpsDriftMode
+    ) {
+        val key = subtitleTimingKeyFor(item)
+        val updated = if (offsetMs == 0L && fpsDriftMode == FpsDriftMode.NONE) {
+            _subtitleTimingMap.value - key
+        } else {
+            _subtitleTimingMap.value + (key to SubtitleTimingMemory(offsetMs, fpsDriftMode))
+        }
+        _subtitleTimingMap.value = updated
+        ioScope.launch {
+            saveSubtitleTimingToDisk(updated)
+        }
+    }
+
+    private fun loadSubtitleTimingFromDisk(): Map<String, SubtitleTimingMemory> = synchronized(timingIoLock) {
+        if (!timingStoreFile.exists() || timingStoreFile.length() <= 0L) return emptyMap()
+        return runCatching {
+            val props = Properties().apply {
+                load(StringReader(timingStoreFile.readText(Charsets.UTF_8)))
+            }
+            val count = props.getProperty("count")?.toIntOrNull() ?: 0
+            if (count <= 0) return emptyMap()
+            val map = LinkedHashMap<String, SubtitleTimingMemory>(count)
+            for (i in 0 until count) {
+                val prefix = "t.$i."
+                val key = props.getProperty("${prefix}key")?.takeIf { it.isNotBlank() } ?: continue
+                val offsetMs = props.getProperty("${prefix}offsetMs")?.toLongOrNull() ?: 0L
+                val fpsMode = runCatching {
+                    FpsDriftMode.valueOf(props.getProperty("${prefix}fpsMode") ?: FpsDriftMode.NONE.name)
+                }.getOrDefault(FpsDriftMode.NONE)
+                map[key] = SubtitleTimingMemory(offsetMs = offsetMs, fpsDriftMode = fpsMode)
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveSubtitleTimingToDisk(snapshot: Map<String, SubtitleTimingMemory>) {
+        synchronized(timingIoLock) {
+            runCatching {
+                timingStoreFile.parentFile?.mkdirs()
+                val props = Properties()
+                props.setProperty("count", snapshot.size.toString())
+                snapshot.entries.forEachIndexed { idx, (key, mem) ->
+                    val prefix = "t.$idx."
+                    props.setProperty("${prefix}key", key)
+                    props.setProperty("${prefix}offsetMs", mem.offsetMs.toString())
+                    props.setProperty("${prefix}fpsMode", mem.fpsDriftMode.name)
+                }
+                val serialized = StringWriter().use { w ->
+                    props.store(w, null)
+                    w.toString()
+                }
+                val tmp = File(timingStoreFile.parentFile, "${timingStoreFile.name}.tmp")
+                tmp.writeText(serialized, Charsets.UTF_8)
+                if (timingStoreFile.exists()) timingStoreFile.delete()
+                tmp.renameTo(timingStoreFile)
+            }
+        }
     }
 
     private fun persistAsync(snapshot: Map<String, PlaybackProgress>) {
@@ -139,12 +216,17 @@ class PlaybackPositionStore(
 
     companion object {
         private const val STORE_FILE_NAME = "nyx_playback_positions.properties"
+        private const val SUBTITLE_TIMING_FILE_NAME = "nyx_subtitle_timing.properties"
         internal const val MIN_WATCHED_MS = 5_000L
         internal const val COMPLETION_FRACTION = 0.90f
         internal const val POST_CREDITS_WINDOW_MS = 60_000L
 
         fun keyFor(item: ForwardedMediaItem): String {
             return CatalogCacheRepository.fallbackContentKey(item)
+        }
+
+        fun subtitleTimingKeyFor(item: ForwardedMediaItem): String {
+            return item.uniqueFileId.ifBlank { keyFor(item) }
         }
 
         fun isNearEndOrCompleted(positionMs: Long, durationMs: Long): Boolean {

@@ -7,7 +7,7 @@ import org.junit.Test
 class SubtitleRepositoryTest {
 
     @Test
-    fun parseAndSortOpenSubtitles_prioritizesEnglishAndRegionalLanguages() {
+    fun parseAndSortOpenSubtitles_returnsEnglishOnly() {
         val json = """
             {
               "subtitles": [
@@ -21,9 +21,8 @@ class SubtitleRepositoryTest {
         """.trimIndent()
 
         val sorted = SubtitleRepository.parseAndSortOpenSubtitles(json)
-        assertEquals(listOf("eng", "mal", "hin", "tam", "spa"), sorted.map { it.langCode })
+        assertEquals(listOf("eng"), sorted.map { it.langCode })
         assertEquals("English", sorted.first().langLabel)
-        assertEquals("Malayalam", sorted[1].langLabel)
     }
 
     @Test
@@ -45,5 +44,36 @@ class SubtitleRepositoryTest {
         val backward = SubtitleRepository.shiftSubtitleTimestamps(srt, offsetMs = -2000L)
         assertTrue(backward.contains("00:00:00,000 --> 00:00:02,000"))
         assertTrue(backward.contains("00:00:58,000 --> 00:01:00,200"))
+    }
+
+    @Test
+    fun parseCues_parsesAssDialogueAndFlexibleVttTimestamps() {
+        val ass = """
+            [Script Info]
+            Title: Test
+
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:00:01.25,0:00:04.50,Default,,0,0,0,,{\i1}Hello{\i0}\NWorld
+        """.trimIndent()
+
+        val assCues = SubtitleRepository.parseCues(ass)
+        assertEquals(1, assCues.size)
+        assertEquals(1_250L, assCues[0].startMs)
+        assertEquals(4_500L, assCues[0].endMs)
+        assertEquals("Hello\nWorld", assCues[0].text)
+
+        val vtt = """
+            WEBVTT
+
+            0:05.5 --> 01:02.45
+            Short timestamp line
+        """.trimIndent()
+
+        val vttCues = SubtitleRepository.parseCues(vtt)
+        assertEquals(1, vttCues.size)
+        assertEquals(5_500L, vttCues[0].startMs)
+        assertEquals(62_450L, vttCues[0].endMs)
+        assertEquals("Short timestamp line", vttCues[0].text)
     }
 }

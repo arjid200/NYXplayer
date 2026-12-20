@@ -4,16 +4,28 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.util.lerp
+import kotlin.math.abs
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
@@ -32,12 +44,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import com.nyxplayer.app.ui.theme.liquidBackdropBlur
+import com.nyxplayer.app.ui.theme.frostedBackdropBlur
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -74,7 +87,7 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
-import com.nyxplayer.app.ui.theme.liquidGlass
+import com.nyxplayer.app.ui.theme.frostedGlass
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -82,7 +95,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.Job
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -155,8 +170,16 @@ fun MainNavigation(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+    val pagerTabs = remember {
+        listOf(AppleTvTab.WATCH_NOW, AppleTvTab.LIBRARY, AppleTvTab.SEARCH)
+    }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pagerTabs.size })
 
     var currentTab by rememberSaveable { mutableStateOf(AppleTvTab.WATCH_NOW) }
+    LaunchedEffect(pagerState.currentPage) {
+        currentTab = pagerTabs[pagerState.currentPage]
+    }
     var selectedDetailsEntryKey by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedInitialSeasonNumber by rememberSaveable { mutableStateOf<Int?>(null) }
     var isSelectionMode by rememberSaveable { mutableStateOf(false) }
@@ -380,16 +403,33 @@ fun MainNavigation(
         val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val bottomPad = PaddingValues(bottom = 96.dp + navBottomInset)
 
-        AnimatedContent(
-            targetState = currentTab,
-            modifier = Modifier.fillMaxSize(),
-            transitionSpec = {
-                val fadeSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 420f)
-                fadeIn(fadeSpring) togetherWith fadeOut(fadeSpring)
-            },
-            label = "appleTvTabSwitch"
-        ) { tab ->
-            stateHolder.SaveableStateProvider(key = tab.name) {
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = 2,
+            flingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                snapPositionalThreshold = 0.22f,
+                snapAnimationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ),
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val tab = pagerTabs[page]
+            val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).coerceIn(-1f, 1f)
+            val absOffset = abs(pageOffset)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val scale = lerp(0.96f, 1f, 1f - absOffset)
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = lerp(0.35f, 1f, 1f - absOffset)
+                    }
+            ) {
+                stateHolder.SaveableStateProvider(key = tab.name) {
                 when (tab) {
                     AppleTvTab.WATCH_NOW -> WatchNowScreen(
                         groupedLibrary = groupedLibrary,
@@ -414,31 +454,6 @@ fun MainNavigation(
                         onEnterSelection = enterSelection
                     )
 
-                    AppleTvTab.MOVIES -> MoviesTabScreen(
-                        movies = groupedLibrary.movies,
-                        downloads = catalogDownloads,
-                        onOpenDetail = { movie -> openDetail(movie, null) },
-                        onPlayMovie = playItemSmart,
-                        bottomBarPadding = bottomPad,
-                        isSelectionMode = isSelectionMode,
-                        selectedEntryKeys = selectedEntryKeys,
-                        onToggleSelection = toggleSelection,
-                        onEnterSelection = enterSelection
-                    )
-
-                    AppleTvTab.TV_SHOWS -> TvShowsTabScreen(
-                        seriesFolders = groupedLibrary.seriesFolders,
-                        onOpenDetail = { folder -> openDetail(folder, null) },
-                        onPlaySeries = { folder ->
-                            firstPlayableItem(folder)?.let(playItemSmart)
-                        },
-                        bottomBarPadding = bottomPad,
-                        isSelectionMode = isSelectionMode,
-                        selectedEntryKeys = selectedEntryKeys,
-                        onToggleSelection = toggleSelection,
-                        onEnterSelection = enterSelection
-                    )
-
                     AppleTvTab.LIBRARY -> LibraryTabScreen(
                         localFiles = localFiles,
                         folderLabel = folderLabel,
@@ -454,6 +469,7 @@ fun MainNavigation(
                         onPauseDownload = onPauseDownload,
                         onCancelDownload = onCancelDownload,
                         onStartOrResumeDownload = onStartOrResumeDownload,
+                        onRemoveCatalogItems = onRemoveCatalogItems,
                         onOpenDetail = openDetail,
                         bottomBarPadding = bottomPad,
                         isSelectionMode = isSelectionMode,
@@ -462,13 +478,47 @@ fun MainNavigation(
                         onEnterSelection = enterSelection
                     )
 
-                    AppleTvTab.SEARCH -> SearchTabScreen(
-                        groupedLibrary = groupedLibrary,
-                        downloads = catalogDownloads,
-                        onOpenDetail = openDetail,
-                        bottomBarPadding = bottomPad
-                    )
+                    AppleTvTab.SEARCH -> {
+                        BackHandler(enabled = pagerState.currentPage == 2 && selectedDetailsEntry == null) {
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage(0)
+                            }
+                        }
+                        SearchTabScreen(
+                            groupedLibrary = groupedLibrary,
+                            downloads = catalogDownloads,
+                            onOpenDetail = openDetail,
+                            bottomBarPadding = bottomPad
+                        )
+                    }
+
+                    else -> Unit
                 }
+            }
+            if (absOffset > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .width(24.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color.Black.copy(alpha = 0.85f * absOffset), Color.Transparent)
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(24.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f * absOffset))
+                            )
+                        )
+                )
+            }
             }
         }
 
@@ -489,17 +539,26 @@ fun MainNavigation(
                     onDeleteClick = { showMultiDeleteSheet = true }
                 )
             } else {
+                var pageAnimJob by remember { mutableStateOf<Job?>(null) }
                 AppleTvFloatingBottomBar(
-                    currentTab = currentTab,
+                    tabs = pagerTabs,
+                    pagerState = pagerState,
                     activeDownloadsCount = activeDownloadTasks.size,
                     isCondensed = isNavCondensed,
                     onExpand = { isNavCondensed = false },
-                    onSelectTab = { tab ->
-                        if (tab != currentTab) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            currentTab = tab
-                        }
+                    onSelectPage = { pageIdx ->
                         isNavCondensed = false
+                        val safePage = pageIdx.coerceIn(0, (pagerState.pageCount - 1).coerceAtLeast(0))
+                        pageAnimJob?.cancel()
+                        pageAnimJob = coroutineScope.launch {
+                            pagerState.animateScrollToPage(
+                                page = safePage,
+                                animationSpec = spring(
+                                    dampingRatio = 0.84f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
+                        }
                     }
                 )
             }
@@ -576,6 +635,7 @@ fun MainNavigation(
                     },
                     onStartOrResumeDownload = onStartOrResumeDownload,
                     onPauseDownload = onPauseDownload,
+                    onCancelDownload = onCancelDownload,
                     onEnqueueBatch = onEnqueueBatch,
                     onPauseQueue = onPauseQueue,
                     onCancelQueue = onCancelQueue,
@@ -597,252 +657,163 @@ fun MainNavigation(
 
 @Composable
 private fun AppleTvFloatingBottomBar(
-    currentTab: AppleTvTab,
+    tabs: List<AppleTvTab>,
+    pagerState: PagerState,
     activeDownloadsCount: Int,
     isCondensed: Boolean,
     onExpand: () -> Unit,
-    onSelectTab: (AppleTvTab) -> Unit
+    onSelectPage: (Int) -> Unit
 ) {
-    val mainTabs = remember {
-        listOf(
-            AppleTvTab.WATCH_NOW,
-            AppleTvTab.MOVIES,
-            AppleTvTab.TV_SHOWS,
-            AppleTvTab.LIBRARY
-        )
-    }
     val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val navHeight = 56.dp
+    val slotWidthDp = 62.dp
+    val slotSpacingDp = 4.dp
+    val horizontalPadDp = 8.dp
+    val stepPx = with(density) { (slotWidthDp + slotSpacingDp).toPx() }
+    val padPx = with(density) { horizontalPadDp.toPx() }
+    val slotWidthPx = with(density) { slotWidthDp.toPx() }
+    val maxFraction = (tabs.size - 1).coerceAtLeast(0).toFloat()
 
-    val morphFraction by animateFloatAsState(
-        targetValue = if (isCondensed) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
-        label = "navMorphFraction"
+    val coroutineScope = rememberCoroutineScope()
+    var dragSyncJob by remember { mutableStateOf<Job?>(null) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var pillPositionPx by remember { mutableFloatStateOf(0f) }
+    val pagerFraction = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+        .coerceIn(0f, maxFraction)
+    val targetFraction = if (isDragging) dragFraction else pagerFraction
+    val pillAnim = remember { Animatable(0f) }
+    LaunchedEffect(targetFraction, isDragging) {
+        if (isDragging) {
+            pillAnim.snapTo(targetFraction)
+        } else {
+            pillAnim.animateTo(
+                targetValue = targetFraction,
+                animationSpec = spring(
+                    dampingRatio = 0.84f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+    val activeFraction = pillAnim.value
+    val capsuleScale by animateFloatAsState(
+        targetValue = if (isDragging) 1.05f else 1f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f),
+        label = "frostedCapsuleScale"
     )
 
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val isCompactWidth = maxWidth < 360.dp
-        val targetNavHeight = when {
-            isCondensed -> 48.dp
-            isCompactWidth -> 52.dp
-            else -> 58.dp
-        }
-        val navHeight by animateDpAsState(
-            targetValue = targetNavHeight,
-            animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
-            label = "navBarHeight"
-        )
-        val labelFontSize = if (isCompactWidth) 9.sp else 10.sp
-
-        val activeMainIndex = mainTabs.indexOf(currentTab)
-        var barWidthPx by remember { mutableStateOf(1f) }
-        var isHoldingLens by remember { mutableStateOf(false) }
-        var dragLensCenterPx by remember { mutableStateOf<Float?>(null) }
-        var hoveredTabIndex by remember { mutableStateOf<Int?>(null) }
-
-        val slotWidthPx = (barWidthPx / mainTabs.size.toFloat()).coerceAtLeast(1f)
-        val targetLensX = when {
-            dragLensCenterPx != null -> {
-                (dragLensCenterPx!! - slotWidthPx / 2f).coerceIn(0f, (barWidthPx - slotWidthPx).coerceAtLeast(0f))
-            }
-            activeMainIndex >= 0 -> activeMainIndex * slotWidthPx
-            else -> 0f
-        }
-        val animatedLensX by animateFloatAsState(
-            targetValue = targetLensX,
-            animationSpec = spring(stiffness = 700f, dampingRatio = 0.78f),
-            label = "holdSlideLensX"
-        )
-        val lensScale by animateFloatAsState(
-            targetValue = if (isHoldingLens) 1.06f else 1f,
-            animationSpec = spring(stiffness = 700f, dampingRatio = 0.78f),
-            label = "holdSlideLensScale"
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Main Floating Island Pill (4 equal weight tabs + Hold-and-Slide glass lens)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(navHeight)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .liquidGlass(CircleShape)
-                )
-
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 6.dp)
-                        .onSizeChanged { barWidthPx = it.width.toFloat().coerceAtLeast(1f) }
-                        .pointerInput(mainTabs, isCondensed) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                if (isCondensed) onExpand()
-                                isHoldingLens = true
-                                val slotW = (barWidthPx / mainTabs.size.toFloat()).coerceAtLeast(1f)
-                                var lastIndex = (down.position.x / slotW).toInt().coerceIn(0, mainTabs.lastIndex)
-                                dragLensCenterPx = down.position.x
-                                hoveredTabIndex = lastIndex
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-
-                                try {
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            change.consume()
-                                            break
-                                        }
-                                        change.consume()
-                                        dragLensCenterPx = change.position.x
-                                        val idx = (change.position.x / slotW).toInt().coerceIn(0, mainTabs.lastIndex)
-                                        if (idx != lastIndex) {
-                                            lastIndex = idx
-                                            hoveredTabIndex = idx
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                    }
-                                    onSelectTab(mainTabs[lastIndex])
-                                } finally {
-                                    isHoldingLens = false
-                                    dragLensCenterPx = null
-                                    hoveredTabIndex = null
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .height(navHeight)
+                .frostedGlass(CircleShape)
+                .padding(horizontal = horizontalPadDp)
+                .pointerInput(tabs.size, isCondensed) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (isCondensed) onExpand()
+                        fun fractionForX(x: Float): Float {
+                            return ((x - padPx - slotWidthPx / 2f) / stepPx)
+                                .coerceIn(0f, maxFraction)
+                        }
+                        fun syncPagerToFraction(frac: Float) {
+                            val targetPage = frac.roundToInt().coerceIn(0, tabs.lastIndex)
+                            val clampedOffset = (frac - targetPage).coerceIn(-0.5f, 0.5f)
+                            dragSyncJob?.cancel()
+                            dragSyncJob = coroutineScope.launch {
+                                pagerState.scrollToPage(targetPage, clampedOffset)
+                            }
+                        }
+                        var currentFrac = fractionForX(down.position.x)
+                        var lastSnapped = currentFrac.roundToInt().coerceIn(0, tabs.lastIndex)
+                        dragFraction = currentFrac
+                        pillPositionPx = currentFrac * stepPx
+                        isDragging = true
+                        syncPagerToFraction(currentFrac)
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                                change.consume()
+                                currentFrac = fractionForX(change.position.x)
+                                dragFraction = currentFrac
+                                pillPositionPx = currentFrac * stepPx
+                                syncPagerToFraction(currentFrac)
+                                val hoveredTab = currentFrac.roundToInt().coerceIn(0, tabs.lastIndex)
+                                if (hoveredTab != lastSnapped) {
+                                    lastSnapped = hoveredTab
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                             }
-                        },
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    val slotWidthDp = this.maxWidth / mainTabs.size
-
-                    if (activeMainIndex >= 0 || isHoldingLens) {
-                        Box(
-                            modifier = Modifier
-                                .width(slotWidthDp)
-                                .height(navHeight - 10.dp)
-                                .graphicsLayer {
-                                    translationX = animatedLensX
-                                    scaleX = lensScale
-                                    scaleY = lensScale
-                                }
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = if (isHoldingLens) 0.22f else 0.18f))
-                                .border(
-                                    width = 0.8.dp,
-                                    brush = Brush.verticalGradient(
-                                        listOf(
-                                            Color.White.copy(alpha = 0.45f),
-                                            Color.White.copy(alpha = 0.12f)
-                                        )
-                                    ),
-                                    shape = CircleShape
-                                )
-                        )
+                            dragSyncJob?.cancel()
+                            dragFraction = lastSnapped.toFloat()
+                            pillPositionPx = lastSnapped * stepPx
+                            onSelectPage(lastSnapped)
+                        } finally {
+                            isDragging = false
+                        }
                     }
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            // Sliding Frosted Glass active capsule synchronized 1:1 with finger drag & pager
+            Box(
+                modifier = Modifier
+                    .size(width = slotWidthDp, height = 42.dp)
+                    .graphicsLayer {
+                        translationX = if (isDragging) pillPositionPx else activeFraction * stepPx
+                        scaleX = capsuleScale
+                        scaleY = capsuleScale
+                    }
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = if (isDragging) 0.16f else 0.12f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+            )
 
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(slotSpacingDp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEachIndexed { idx, tab ->
+                    val proximity = (1f - kotlin.math.abs(activeFraction - idx)).coerceIn(0f, 1f)
+                    val selected = proximity > 0.5f
+                    val tint = if (selected) AppleTvColors.TextPrimary else AppleTvColors.TextSecondary
+                    Box(
+                        modifier = Modifier
+                            .size(width = slotWidthDp, height = 42.dp)
+                            .clip(CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
-                        mainTabs.forEachIndexed { idx, tab ->
-                            val selected = if (hoveredTabIndex != null) hoveredTabIndex == idx else currentTab == tab
-                            val tint = if (selected) AppleTvColors.TextPrimary else AppleTvColors.TextSecondary
-
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(navHeight - 10.dp)
-                                    .clip(CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Box {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = tab.label,
-                                            tint = tint,
-                                            modifier = Modifier
-                                                .size(21.dp)
-                                                .graphicsLayer {
-                                                    val scale = 1f - (morphFraction * 0.06f)
-                                                    scaleX = scale
-                                                    scaleY = scale
-                                                }
-                                        )
-                                        if (tab == AppleTvTab.LIBRARY && activeDownloadsCount > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .offset(x = 5.dp, y = (-2).dp)
-                                                    .size(7.dp)
-                                                    .clip(CircleShape)
-                                                    .background(AppleTvColors.Emerald)
-                                            )
-                                        }
-                                    }
-                                    if (morphFraction < 0.85f) {
-                                        Text(
-                                            text = tab.label,
-                                            fontSize = labelFontSize,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = tint,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.graphicsLayer {
-                                                alpha = (1f - morphFraction * 1.4f).coerceIn(0f, 1f)
-                                            }
-                                        )
-                                    }
-                                }
+                        Box {
+                            Icon(
+                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = tint,
+                                modifier = Modifier.size(23.dp)
+                            )
+                            if (tab == AppleTvTab.LIBRARY && activeDownloadsCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 5.dp, y = (-2).dp)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(AppleTvColors.Emerald)
+                                )
                             }
                         }
                     }
                 }
-            }
-
-            // Right Detached Circular Search Button (always exact square CircleShape)
-            val searchSelected = currentTab == AppleTvTab.SEARCH
-            val searchInteraction = remember { MutableInteractionSource() }
-            Box(
-                modifier = Modifier
-                    .requiredSize(navHeight)
-                    .size(navHeight),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .liquidGlass(
-                            shape = CircleShape,
-                            backgroundColor = if (searchSelected) {
-                                Color.White.copy(alpha = 0.24f)
-                            } else {
-                                null
-                            }
-                        )
-                        .clickable(
-                            interactionSource = searchInteraction,
-                            indication = null,
-                            onClick = {
-                                if (isCondensed) onExpand()
-                                onSelectTab(AppleTvTab.SEARCH)
-                            }
-                        )
-                )
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "Search",
-                    tint = AppleTvColors.TextPrimary,
-                    modifier = Modifier.size(23.dp)
-                )
             }
         }
     }
@@ -858,7 +829,7 @@ private fun AppleTvSelectionActionBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(60.dp)
-            .liquidGlass(CircleShape)
+            .frostedGlass(CircleShape)
             .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically

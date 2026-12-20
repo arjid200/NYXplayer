@@ -76,11 +76,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nyxplayer.app.R
+import com.nyxplayer.app.data.AuthMode
 import com.nyxplayer.app.data.UserCredentials
+import com.nyxplayer.app.tdlib.AuthPromptState
 import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.ui.theme.AppleTvColors
 import com.nyxplayer.app.ui.theme.NyxTextStyles
-import com.nyxplayer.app.ui.theme.liquidGlass
+import com.nyxplayer.app.ui.theme.frostedGlass
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 
@@ -94,7 +96,10 @@ fun SetupScreen(
     onSaveAndConnect: (UserCredentials) -> Unit,
     onClearCredentials: () -> Unit,
     modifier: Modifier = Modifier,
-    detectedSenderIds: SharedFlow<Long>? = null
+    detectedSenderIds: SharedFlow<Long>? = null,
+    authPromptState: AuthPromptState = AuthPromptState.None,
+    onSubmitAuthCode: (String) -> Unit = {},
+    onSubmitAuthPassword: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -112,9 +117,18 @@ fun SetupScreen(
     var apiHashText by rememberSaveable(initialCredentials) {
         mutableStateOf(initialCredentials?.apiHash.orEmpty())
     }
+    var authMode by rememberSaveable(initialCredentials) {
+        mutableStateOf(initialCredentials?.authMode ?: AuthMode.BOT)
+    }
     var botTokenText by rememberSaveable(initialCredentials) {
         mutableStateOf(initialCredentials?.botToken.orEmpty())
     }
+    var phoneNumberText by rememberSaveable(initialCredentials) {
+        mutableStateOf(initialCredentials?.phoneNumber.orEmpty())
+    }
+    var otpCodeText by rememberSaveable { mutableStateOf("") }
+    var twoFaPasswordText by rememberSaveable { mutableStateOf("") }
+    var showTwoFaPassword by rememberSaveable { mutableStateOf(false) }
     var allowedUserIdText by rememberSaveable(initialCredentials) {
         val primary = initialCredentials?.allowedUserId?.takeIf { it > 0L }?.toString()
         val secondary = initialCredentials?.secondaryAllowedUserIds
@@ -185,7 +199,7 @@ fun SetupScreen(
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
-                                .liquidGlass(CircleShape)
+                                .frostedGlass(CircleShape)
                                 .clickable(onClick = onBack),
                             contentAlignment = Alignment.Center
                         ) {
@@ -208,7 +222,7 @@ fun SetupScreen(
                 Box(
                     modifier = Modifier
                         .size(38.dp)
-                        .liquidGlass(CircleShape)
+                        .frostedGlass(CircleShape)
                         .clickable { showShareGuide = true },
                     contentAlignment = Alignment.Center
                 ) {
@@ -303,18 +317,69 @@ fun SetupScreen(
                         )
                         AppleTvHairline()
 
-                        AppleTvInputRow(
-                            label = "Bot Token",
-                            value = botTokenText,
-                            onValueChange = {
-                                botTokenText = it.trim()
-                                validationError = null
-                            },
-                            placeholder = "123456:ABC-DEF...",
-                            isSecret = true,
-                            revealed = showBotToken,
-                            onToggleReveal = { showBotToken = !showBotToken }
-                        )
+                        // Login Mode Toggle (Bot Token vs Phone Number)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Login Mode",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppleTvColors.TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            AuthMode.entries.forEach { mode ->
+                                val selected = authMode == mode
+                                Surface(
+                                    onClick = {
+                                        authMode = mode
+                                        validationError = null
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) AppleTvColors.TextPrimary else AppleTvColors.SecondarySurface,
+                                    modifier = Modifier.bounceClick(targetScale = 0.95f)
+                                ) {
+                                    Text(
+                                        text = if (mode == AuthMode.BOT) "Bot Token" else "Phone",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (selected) AppleTvColors.Background else AppleTvColors.TextSecondary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                        AppleTvHairline()
+
+                        if (authMode == AuthMode.BOT) {
+                            AppleTvInputRow(
+                                label = "Bot Token",
+                                value = botTokenText,
+                                onValueChange = {
+                                    botTokenText = it.trim()
+                                    validationError = null
+                                },
+                                placeholder = "123456:ABC-DEF...",
+                                isSecret = true,
+                                revealed = showBotToken,
+                                onToggleReveal = { showBotToken = !showBotToken }
+                            )
+                        } else {
+                            AppleTvInputRow(
+                                label = "Phone Number",
+                                value = phoneNumberText,
+                                onValueChange = {
+                                    phoneNumberText = it.filter { ch -> ch.isDigit() || ch == '+' }
+                                    validationError = null
+                                },
+                                placeholder = "+919876543210",
+                                keyboardType = KeyboardType.Phone
+                            )
+                        }
                         AppleTvHairline()
 
                         // User ID Security Lock Switch Row
@@ -479,6 +544,7 @@ fun SetupScreen(
                     val apiId = apiIdText.trim().toIntOrNull()
                     val apiHash = apiHashText.trim()
                     val botToken = botTokenText.trim()
+                    val phoneNumber = phoneNumberText.trim()
                     if (apiId == null || apiId <= 0) {
                         validationError = "Enter a valid numeric API ID."
                         return@Button
@@ -487,8 +553,12 @@ fun SetupScreen(
                         validationError = "Enter a valid API Hash."
                         return@Button
                     }
-                    if (!botToken.contains(":")) {
+                    if (authMode == AuthMode.BOT && !botToken.contains(":")) {
                         validationError = "Enter a valid Bot Token from @BotFather."
+                        return@Button
+                    }
+                    if (authMode == AuthMode.PHONE && phoneNumber.length < 7) {
+                        validationError = "Enter your phone number in international format (e.g. +91...)."
                         return@Button
                     }
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -498,11 +568,11 @@ fun SetupScreen(
                         UserCredentials(
                             apiId = apiId,
                             apiHash = apiHash,
-                            botToken = botToken,
+                            botToken = if (authMode == AuthMode.BOT) botToken else "",
                             allowedUserId = primaryId,
                             secondaryAllowedUserIds = secondaryIds,
-                            fanartApiKey = initialCredentials?.fanartApiKey.orEmpty(),
-                            tmdbApiKey = initialCredentials?.tmdbApiKey.orEmpty()
+                            authMode = authMode,
+                            phoneNumber = if (authMode == AuthMode.PHONE) phoneNumber else ""
                         )
                     )
                 },
@@ -526,6 +596,103 @@ fun SetupScreen(
                     Text("Connecting...", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 } else {
                     Text("Save & Reconnect", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (authPromptState is AuthPromptState.WaitCode) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = AppleTvColors.CardSurface,
+                    border = BorderStroke(0.5.dp, AppleTvColors.CyanAccent.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Enter Telegram Login Code",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppleTvColors.TextPrimary
+                        )
+                        AppleTvInputRow(
+                            label = "OTP Code",
+                            value = otpCodeText,
+                            onValueChange = { otpCodeText = it.filter { ch -> ch.isDigit() } },
+                            placeholder = "12345",
+                            keyboardType = KeyboardType.Number
+                        )
+                        Button(
+                            onClick = {
+                                if (otpCodeText.isNotBlank()) {
+                                    onSubmitAuthCode(otpCodeText)
+                                    otpCodeText = ""
+                                }
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AppleTvColors.TextPrimary,
+                                contentColor = AppleTvColors.Background
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Verify Code", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            if (authPromptState is AuthPromptState.WaitPassword) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = AppleTvColors.CardSurface,
+                    border = BorderStroke(0.5.dp, AppleTvColors.CyanAccent.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Two-Step Verification Password",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppleTvColors.TextPrimary
+                        )
+                        if (authPromptState.passwordHint.isNotBlank()) {
+                            Text(
+                                text = "Hint: ${authPromptState.passwordHint}",
+                                fontSize = 12.sp,
+                                color = AppleTvColors.TextSecondary
+                            )
+                        }
+                        AppleTvInputRow(
+                            label = "2FA Password",
+                            value = twoFaPasswordText,
+                            onValueChange = { twoFaPasswordText = it },
+                            placeholder = "Cloud password",
+                            isSecret = true,
+                            revealed = showTwoFaPassword,
+                            onToggleReveal = { showTwoFaPassword = !showTwoFaPassword }
+                        )
+                        Button(
+                            onClick = {
+                                if (twoFaPasswordText.isNotEmpty()) {
+                                    onSubmitAuthPassword(twoFaPasswordText)
+                                    twoFaPasswordText = ""
+                                }
+                            },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AppleTvColors.TextPrimary,
+                                contentColor = AppleTvColors.Background
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Unlock Account", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
 

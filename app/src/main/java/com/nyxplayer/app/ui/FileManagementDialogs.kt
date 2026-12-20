@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import com.nyxplayer.app.ui.theme.AppleTvColors
 import androidx.compose.ui.unit.dp
 import com.nyxplayer.app.storage.LocalMediaFile
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
@@ -259,4 +260,48 @@ fun StorageSummaryHeader(
             }
         }
     }
+}
+
+@Composable
+fun CancelDownloadConfirmDialog(
+    fileName: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AppleTvColors.CardSurface,
+        titleContentColor = AppleTvColors.TextPrimary,
+        textContentColor = AppleTvColors.TextSecondary,
+        shape = RoundedCornerShape(18.dp),
+        title = {
+            Text(
+                text = "Cancel Download?",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = "This will stop the download and remove partial data for $fileName."
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(
+                    text = "Cancel Download",
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleTvColors.ErrorRed
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = "Keep",
+                    fontWeight = FontWeight.Medium,
+                    color = AppleTvColors.TextPrimary
+                )
+            }
+        }
+    )
 }

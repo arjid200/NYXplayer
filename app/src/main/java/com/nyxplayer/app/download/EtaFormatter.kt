@@ -31,16 +31,28 @@ object EtaFormatter {
         }
     }
 
+    private val RES_2160P = Regex("(?i)(?:^|[^a-z0-9])2160p(?:[^a-z0-9]|$)")
+    private val RES_1080P = Regex("(?i)(?:^|[^a-z0-9])1080[pi](?:[^a-z0-9]|$)")
+    private val RES_720P = Regex("(?i)(?:^|[^a-z0-9])720[pi](?:[^a-z0-9]|$)")
+    private val RES_480P = Regex("(?i)(?:^|[^a-z0-9])480[pi](?:[^a-z0-9]|$)")
+    private val RES_4K_UHD = Regex("(?i)(?:^|[^a-z0-9])(4k|uhd)(?:[^a-z0-9]|$)")
+
+    fun resolveResolution(fileName: String): String? {
+        return when {
+            RES_2160P.containsMatchIn(fileName) -> "4K"
+            RES_1080P.containsMatchIn(fileName) -> "1080p"
+            RES_720P.containsMatchIn(fileName) -> "720p"
+            RES_480P.containsMatchIn(fileName) -> "480p"
+            RES_4K_UHD.containsMatchIn(fileName) -> "4K"
+            else -> null
+        }
+    }
+
     fun extractTechnicalTags(fileName: String): List<String> {
         val tags = mutableListOf<String>()
         val upper = fileName.uppercase(Locale.US)
 
-        when {
-            upper.contains("2160P") || upper.contains("4K") -> tags.add("4K")
-            upper.contains("1080P") -> tags.add("1080p")
-            upper.contains("720P") -> tags.add("720p")
-            upper.contains("480P") -> tags.add("480p")
-        }
+        resolveResolution(fileName)?.let { tags.add(it) }
 
         when {
             upper.contains("HEVC") || upper.contains("X265") || upper.contains("H265") || upper.contains("H.265") ->

@@ -1,0 +1,464 @@
+package com.nyxplayer.app.ui.tv
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.nativeKeyCode
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.nyxplayer.app.media.GroupedMediaLibrary
+import com.nyxplayer.app.media.MediaGroupingEngine
+import com.nyxplayer.app.media.MediaLibraryEntry
+import com.nyxplayer.app.media.MovieEntry
+import com.nyxplayer.app.media.ParsedMediaKind
+import com.nyxplayer.app.media.SeriesFolder
+import com.nyxplayer.app.player.PlaybackProgress
+import com.nyxplayer.app.tdlib.ConnectionState
+import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import com.nyxplayer.app.ui.ArtworkBackdrop
+import com.nyxplayer.app.ui.theme.AppleTvColors
+import com.nyxplayer.app.util.DeviceProfile
+
+@Composable
+fun TvWatchNowScreen(
+    groupedLibrary: GroupedMediaLibrary,
+    continueWatchingItems: List<Pair<ForwardedMediaItem, PlaybackProgress>>,
+    connectionState: ConnectionState,
+    onOpenDetails: (MediaLibraryEntry) -> Unit,
+    onPlayMedia: (ForwardedMediaItem) -> Unit,
+    primaryFocusRequester: FocusRequester,
+    upTabFocusRequester: FocusRequester,
+    listState: LazyListState = rememberLazyListState(),
+    modifier: Modifier = Modifier
+) {
+    val heroEntry = remember(groupedLibrary, continueWatchingItems) {
+        val cwItem = continueWatchingItems.firstOrNull()?.first
+        if (cwItem != null) {
+            groupedLibrary.allEntries.firstOrNull { entry ->
+                when (entry) {
+                    is MovieEntry -> entry.item.itemKey == cwItem.itemKey
+                    is SeriesFolder -> entry.seasons.any { s -> s.episodes.any { it.item.itemKey == cwItem.itemKey } }
+                }
+            } ?: groupedLibrary.allEntries.firstOrNull()
+        } else {
+            groupedLibrary.allEntries.firstOrNull()
+        }
+    }
+
+    val recentlyAdded = remember(groupedLibrary) {
+        groupedLibrary.allEntries
+            .sortedByDescending { it.sortTimestamp }
+            .take(18)
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = TvMetrics.TopBarHeight + TvMetrics.SafeVertical + 8.dp,
+            bottom = 72.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        if (heroEntry != null) {
+            item(key = "tv_hero") {
+                TvHeroShowcase(
+                    entry = heroEntry,
+                    onPlay = {
+                        val playItem = when (heroEntry) {
+                            is MovieEntry -> heroEntry.item
+                            is SeriesFolder -> heroEntry.seasons.firstOrNull()?.episodes?.firstOrNull()?.item
+                        }
+                        if (playItem != null) onPlayMedia(playItem)
+                    },
+                    onDetails = { onOpenDetails(heroEntry) },
+                    playFocusRequester = primaryFocusRequester,
+                    upTabFocusRequester = upTabFocusRequester,
+                    modifier = Modifier.padding(horizontal = TvMetrics.SafeHorizontal)
+                )
+            }
+        } else {
+            item(key = "tv_empty_hero") {
+                TvEmptyHeroBanner(
+                    connectionState = connectionState,
+                    modifier = Modifier.padding(horizontal = TvMetrics.SafeHorizontal)
+                )
+            }
+        }
+
+        if (continueWatchingItems.isNotEmpty()) {
+            item(key = "tv_shelf_cw") {
+                TvPosterShelf(
+                    title = "Continue Watching",
+                    items = continueWatchingItems,
+                    keySelector = { it.first.itemKey },
+                    titleSelector = { (item, _) ->
+                        when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
+                            is ParsedMediaKind.SeriesEpisode -> parsed.seriesTitle
+                            is ParsedMediaKind.Movie -> parsed.cleanTitle
+                        }
+                    },
+                    subtitleSelector = { (item, _) ->
+                        when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
+                            is ParsedMediaKind.SeriesEpisode -> "S${parsed.seasonNumber} E${parsed.episodeNumber}"
+                            is ParsedMediaKind.Movie -> null
+                        }
+                    },
+                    posterSelector = { (item, _) -> item.posterPath },
+                    badgeSelector = { null },
+                    progressSelector = { (_, prog) ->
+                        if (prog.durationMs > 0L) prog.positionMs.toFloat() / prog.durationMs.toFloat() else null
+                    },
+                    onItemClick = { (item, _) -> onPlayMedia(item) }
+                )
+            }
+        }
+
+        if (recentlyAdded.isNotEmpty()) {
+            item(key = "tv_shelf_recent") {
+                TvEntryPosterShelf(
+                    title = "Recently Added",
+                    entries = recentlyAdded,
+                    onEntryClick = onOpenDetails
+                )
+            }
+        }
+
+        if (groupedLibrary.movies.isNotEmpty()) {
+            item(key = "tv_shelf_movies") {
+                TvEntryPosterShelf(
+                    title = "Movies",
+                    entries = groupedLibrary.movies.take(20),
+                    onEntryClick = onOpenDetails
+                )
+            }
+        }
+
+        if (groupedLibrary.seriesFolders.isNotEmpty()) {
+            item(key = "tv_shelf_series") {
+                TvEntryPosterShelf(
+                    title = "TV Shows",
+                    entries = groupedLibrary.seriesFolders.take(20),
+                    onEntryClick = onOpenDetails
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvHeroShowcase(
+    entry: MediaLibraryEntry,
+    onPlay: () -> Unit,
+    onDetails: () -> Unit,
+    playFocusRequester: FocusRequester,
+    upTabFocusRequester: FocusRequester,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val lowRamOrTv = remember(context) { DeviceProfile.isLowRamOrTv(context) }
+    val allowHw = remember { DeviceProfile.supportsHardwareBitmaps() }
+
+    val title = when (entry) {
+        is MovieEntry -> entry.cleanTitle
+        is SeriesFolder -> entry.seriesTitle
+    }
+    val posterUrl = when (entry) {
+        is MovieEntry -> entry.item.backdropUrl?.takeIf { it.isNotBlank() } ?: entry.item.posterPath
+        is SeriesFolder -> entry.backdropUrl?.takeIf { it.isNotBlank() } ?: entry.posterPath
+    }
+    val clearLogoUrl = when (entry) {
+        is MovieEntry -> entry.item.clearLogoUrl
+        is SeriesFolder -> entry.clearLogoUrl
+    }
+    val tags = remember(entry) {
+        when (entry) {
+            is MovieEntry -> {
+                val yr = Regex("""\b(19\d{2}|20\d{2})\b""").find(entry.item.fileName)?.value
+                val q = when {
+                    entry.item.fileName.contains("2160p", true) -> "4K"
+                    entry.item.fileName.contains("1080p", true) -> "1080p HD"
+                    entry.item.fileName.contains("720p", true) -> "720p"
+                    else -> "HD"
+                }
+                listOfNotNull("Movie", yr, q).joinToString("  •  ")
+            }
+            is SeriesFolder -> {
+                val sCount = entry.seasons.size
+                "TV Series  •  $sCount ${if (sCount == 1) "Season" else "Seasons"}  •  ${entry.totalEpisodes} Episodes"
+            }
+        }
+    }
+
+    val heroBrush = remember {
+        Brush.horizontalGradient(
+            0.0f to Color(0xFF0A0A0D),
+            0.42f to Color(0xF00A0A0D),
+            0.72f to Color(0x730A0A0D),
+            1.0f to Color.Transparent
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(TvMetrics.HeroHeight)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF0E0F14))
+            .border(0.75.dp, Color(0xFF282A32), RoundedCornerShape(16.dp))
+    ) {
+        // Landscape cover photo on the right, smoothly faded into the dark left stage
+        Row(modifier = Modifier.fillMaxSize()) {
+            Spacer(modifier = Modifier.weight(0.28f))
+            Box(modifier = Modifier.weight(0.72f).fillMaxSize()) {
+                ArtworkBackdrop(
+                    artworkPath = posterUrl,
+                    fallbackColors = listOf(Color(0xFF1E222D), Color(0xFF0E0F14)),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        // Single-pass horizontal vignette
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(heroBrush)
+        )
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth(0.62f)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!clearLogoUrl.isNullOrBlank()) {
+                val logoRequest = remember(clearLogoUrl, lowRamOrTv) {
+                    ImageRequest.Builder(context)
+                        .data(clearLogoUrl)
+                        .size(280, 96)
+                        .allowRgb565(false)
+                        .allowHardware(allowHw)
+                        .build()
+                }
+                AsyncImage(
+                    model = logoRequest,
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .height(54.dp)
+                        .fillMaxWidth(0.75f)
+                )
+            } else {
+                Text(
+                    text = title,
+                    color = Color.White,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Text(
+                text = tags,
+                color = AppleTvColors.MetadataLight.copy(alpha = 0.85f),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TvFrostedPillButton(
+                    label = "Play",
+                    icon = Icons.Rounded.PlayArrow,
+                    isPrimary = true,
+                    onClick = onPlay,
+                    focusRequester = playFocusRequester,
+                    modifier = Modifier.focusProperties { up = upTabFocusRequester }
+                )
+                TvFrostedPillButton(
+                    label = "Details",
+                    icon = Icons.Rounded.Info,
+                    isPrimary = false,
+                    onClick = onDetails,
+                    modifier = Modifier.focusProperties { up = upTabFocusRequester }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvEmptyHeroBanner(
+    connectionState: ConnectionState,
+    modifier: Modifier = Modifier
+) {
+    val statusText = when (connectionState) {
+        is ConnectionState.Connected -> "No media yet — forward videos to your Telegram bot"
+        is ConnectionState.Connecting -> "Connecting to Telegram..."
+        is ConnectionState.Error -> connectionState.message
+        else -> "Waiting for Telegram connection..."
+    }
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(210.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF14151A))
+            .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+            .padding(24.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "NyxPlayer",
+                color = Color.White,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = statusText,
+                color = AppleTvColors.TextSecondary,
+                fontSize = 14.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvEntryPosterShelf(
+    title: String,
+    entries: List<MediaLibraryEntry>,
+    onEntryClick: (MediaLibraryEntry) -> Unit
+) {
+    TvPosterShelf(
+        title = title,
+        items = entries,
+        keySelector = { entry ->
+            when (entry) {
+                is MovieEntry -> "m_${entry.item.itemKey}"
+                is SeriesFolder -> "s_${entry.seriesTitle}"
+            }
+        },
+        titleSelector = { entry ->
+            when (entry) {
+                is MovieEntry -> entry.cleanTitle
+                is SeriesFolder -> entry.seriesTitle
+            }
+        },
+        subtitleSelector = { entry ->
+            when (entry) {
+                is MovieEntry -> null
+                is SeriesFolder -> "${entry.totalEpisodes} Ep"
+            }
+        },
+        posterSelector = { entry ->
+            when (entry) {
+                is MovieEntry -> entry.item.posterPath
+                is SeriesFolder -> entry.posterPath
+            }
+        },
+        badgeSelector = { entry ->
+            when (entry) {
+                is SeriesFolder -> "${entry.seasons.size}S"
+                is MovieEntry -> null
+            }
+        },
+        progressSelector = { null },
+        onItemClick = onEntryClick
+    )
+}
+
+@Composable
+private fun <T> TvPosterShelf(
+    title: String,
+    items: List<T>,
+    keySelector: (T) -> String,
+    titleSelector: (T) -> String,
+    subtitleSelector: (T) -> String?,
+    posterSelector: (T) -> String?,
+    badgeSelector: (T) -> String?,
+    progressSelector: (T) -> Float?,
+    onItemClick: (T) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = TvMetrics.SafeHorizontal)
+        )
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = TvMetrics.SafeHorizontal),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            itemsIndexed(items = items, key = { _, item -> keySelector(item) }) { index, item ->
+                TvPosterCard(
+                    title = titleSelector(item),
+                    posterPath = posterSelector(item),
+                    subtitle = subtitleSelector(item),
+                    badgeText = badgeSelector(item),
+                    progressFraction = progressSelector(item),
+                    onClick = { onItemClick(item) },
+                    modifier = if (index == 0) {
+                        Modifier.onPreviewKeyEvent { ev ->
+                            ev.type == KeyEventType.KeyDown &&
+                                ev.key.nativeKeyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+            }
+        }
+    }
+}

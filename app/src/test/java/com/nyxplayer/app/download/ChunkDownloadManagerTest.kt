@@ -2,6 +2,7 @@ package com.nyxplayer.app.download
 
 import com.nyxplayer.app.data.CatalogCacheRepository
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import org.drinkless.tdlib.TdApi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -446,5 +447,199 @@ class ChunkDownloadManagerTest {
         val found = ChunkDownloadManager.lookupTaskState(downloads, rotatedUiItem)
         assertEquals(740_000L, found?.downloadedBytes)
         assertEquals(7_400_000L, found?.speedBytesPerSec)
+    }
+
+    @Test
+    fun `lookupTaskState never matches blank uniqueFileId or zero fileId across movies`() {
+        val movie1 = ForwardedMediaItem(
+            chatId = 100L,
+            messageId = 10L,
+            fileId = 0,
+            fileName = "Movie1.mkv",
+            mimeType = "video/x-matroska",
+            fileSize = 1_000_000L,
+            receivedAtEpochSec = 100,
+            senderUserId = 42L,
+            uniqueFileId = ""
+        )
+        val movie2 = ForwardedMediaItem(
+            chatId = 100L,
+            messageId = 20L,
+            fileId = 0,
+            fileName = "Movie2.mkv",
+            mimeType = "video/x-matroska",
+            fileSize = 2_000_000L,
+            receivedAtEpochSec = 200,
+            senderUserId = 42L,
+            uniqueFileId = ""
+        )
+        val state = com.nyxplayer.app.download.DownloadTaskState(
+            itemKey = movie1.itemKey,
+            item = movie1,
+            status = com.nyxplayer.app.download.DownloadStatus.Downloading,
+            downloadedBytes = 500_000L,
+            totalBytes = 1_000_000L,
+            speedBytesPerSec = 6_000_000L
+        )
+        val downloads = mapOf(movie1.itemKey to state)
+
+        assertEquals(null, ChunkDownloadManager.lookupTaskState(downloads, movie2))
+    }
+
+    @Test
+    fun `lookupTaskState does not match fileId when messageId differs and uniqueFileId is blank`() {
+        val movie1 = ForwardedMediaItem(
+            chatId = 100L,
+            messageId = 10L,
+            fileId = 55,
+            fileName = "Movie1.mkv",
+            mimeType = "video/x-matroska",
+            fileSize = 1_000_000L,
+            receivedAtEpochSec = 100,
+            senderUserId = 42L,
+            uniqueFileId = ""
+        )
+        val movie2 = movie1.copy(messageId = 20L, fileName = "Movie2.mkv")
+        val state = com.nyxplayer.app.download.DownloadTaskState(
+            itemKey = movie1.itemKey,
+            item = movie1,
+            status = com.nyxplayer.app.download.DownloadStatus.Downloading,
+            downloadedBytes = 300_000L,
+            totalBytes = 1_000_000L,
+            speedBytesPerSec = 5_000_000L
+        )
+        val downloads = mapOf(movie1.itemKey to state)
+
+        assertEquals(null, ChunkDownloadManager.lookupTaskState(downloads, movie2))
+    }
+
+    @Test
+    fun `cancelDownload removes paused entry and meta file completely`() {
+        val tempDir = createTempDirectory("nyx_cancel_paused_test").toFile()
+        try {
+            val item = ForwardedMediaItem(
+                chatId = 10L,
+                messageId = 201L,
+                fileId = 8,
+                fileName = "CancelTest.mkv",
+                fileSize = 1_000_000L,
+                mimeType = "video/x-matroska",
+                senderUserId = 99L,
+                receivedAtEpochSec = 1_700_000_001,
+                uniqueFileId = "uid_cancel_test"
+            )
+            val manager = ChunkDownloadManager(workDir = tempDir)
+            manager.seedActiveDownloadForTest(item = item, downloadedBytes = 100_000L)
+            manager.pause(item.itemKey)
+            assertEquals(DownloadStatus.Paused, manager.downloads.value[item.itemKey]?.status)
+            assertEquals(100_000L, manager.downloads.value[item.itemKey]?.downloadedBytes)
+
+            manager.cancelDownload(item.itemKey)
+
+            assertEquals(null, manager.downloads.value[item.itemKey])
+            assertFalse(File(tempDir, "${item.itemKey}.meta").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `onFileUpdate ignores mismatched uniqueId even if integer fileId collides`() {
+        val tempDir = createTempDirectory("nyx_uid_isolation_test").toFile()
+        try {
+            val spiderMan = ForwardedMediaItem(
+                chatId = 10L,
+                messageId = 301L,
+                fileId = 55,
+                fileName = "SpiderMan.mkv",
+                fileSize = 1_000_000_000L,
+                mimeType = "video/x-matroska",
+                senderUserId = 99L,
+                receivedAtEpochSec = 1_700_000_002,
+                uniqueFileId = "uid_spiderman"
+            )
+            val manager = ChunkDownloadManager(workDir = tempDir)
+            manager.seedActiveDownloadForTest(item = spiderMan, downloadedBytes = 30_000_000L)
+
+            val duneUpdate = TdApi.File().apply {
+                id = 55
+                size = 1_000_000_000L
+                expectedSize = 1_000_000_000L
+                remote = TdApi.RemoteFile().apply {
+                    id = "remote_dune"
+                    uniqueId = "uid_dune"
+                }
+                local = TdApi.LocalFile().apply {
+                    path = ""
+                    canBeDownloaded = true
+                    isDownloadingActive = true
+                    downloadedPrefixSize = 80_000_000L
+                    downloadedSize = 80_000_000L
+                }
+            }
+
+            manager.onFileUpdate(duneUpdate)
+
+            val spiderState = manager.downloads.value[spiderMan.itemKey]
+            assertNotNull(spiderState)
+            assertEquals(30_000_000L, spiderState!!.downloadedBytes)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `restoreCheckpoints prevents onFileUpdate from auto-resuming paused download during streaming`() {
+        val tempDir = createTempDirectory("nyx_restore_stream_guard").toFile()
+        try {
+            val movie = ForwardedMediaItem(
+                chatId = 10L,
+                messageId = 400L,
+                fileId = 2,
+                fileName = "Sample.Movie.2026.mp4",
+                fileSize = 3_000_000_000L,
+                mimeType = "video/mp4",
+                senderUserId = 99L,
+                receivedAtEpochSec = 1_700_000_003,
+                uniqueFileId = "uid_sample_movie"
+            )
+            val metaFile = File(tempDir, "${movie.itemKey}.meta")
+            ChunkDownloadManager.writeMeta(
+                metaFile,
+                DownloadMeta(
+                    fileSize = movie.fileSize,
+                    fileName = movie.fileName,
+                    mimeType = movie.mimeType,
+                    downloadedBytes = 100_000_000L
+                )
+            )
+
+            val freshManager = ChunkDownloadManager(workDir = tempDir)
+            freshManager.restoreCheckpoints(listOf(movie))
+            assertEquals(DownloadStatus.Paused, freshManager.downloads.value[movie.itemKey]?.status)
+
+            val streamUpdate = TdApi.File().apply {
+                id = 2
+                size = movie.fileSize
+                expectedSize = movie.fileSize
+                remote = TdApi.RemoteFile().apply {
+                    id = "remote_sample"
+                    uniqueId = "uid_sample_movie"
+                }
+                local = TdApi.LocalFile().apply {
+                    path = "/tmp/sample.mp4"
+                    canBeDownloaded = true
+                    isDownloadingActive = true
+                    downloadOffset = 0L
+                    downloadedPrefixSize = 102_000_000L
+                    downloadedSize = 102_000_000L
+                }
+            }
+
+            freshManager.onFileUpdate(streamUpdate)
+            assertEquals(DownloadStatus.Paused, freshManager.downloads.value[movie.itemKey]?.status)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

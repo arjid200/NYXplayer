@@ -7,6 +7,17 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -17,8 +28,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Shadow
-import com.nyxplayer.app.ui.theme.liquidBackdropBlur
-import com.nyxplayer.app.ui.theme.liquidGlass
+import com.nyxplayer.app.ui.theme.frostedBackdropBlur
+import com.nyxplayer.app.ui.theme.frostedGlass
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -35,13 +46,16 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -130,7 +144,7 @@ fun WatchNowScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(AppleTvColors.Background)
+            .background(Color.Black)
     ) {
         if (groupedLibrary.allEntries.isEmpty()) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -141,17 +155,17 @@ fun WatchNowScreen(
                     onOpenBotSetup = onOpenBotSetup
                 )
                 AppleTvEmptyState(
-                    title = "No Media Yet",
-                    subtitle = "Forward any movie or TV series episode to your Telegram bot to populate your Apple TV library.",
-                    actionLabel = if (allowedUserId <= 0L) "Open Settings & Lock Bot" else null,
-                    onAction = onOpenSettings
+                    title = "No media",
+                    subtitle = ""
                 )
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
                 contentPadding = PaddingValues(bottom = bottomBarPadding.calculateBottomPadding() + 24.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 // Full-Bleed Apple TV Hero Pager
                 if (heroEntries.isNotEmpty()) {
@@ -272,13 +286,18 @@ fun WatchNowScreen(
                     item(key = "shelf_continue", contentType = "shelf") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             AppleTvSectionHeader(title = "Continue Watching")
+                            val cwRowState = rememberLazyListState()
+                            val cwIsolation = rememberHorizontalScrollIsolation()
                             LazyRow(
+                                state = cwRowState,
+                                flingBehavior = rememberSnapFlingBehavior(lazyListState = cwRowState),
                                 contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.nestedScroll(cwIsolation)
                             ) {
                                 items(
                                     items = continueWatchingItems,
-                                    key = { "cw_${it.first.itemKey}" },
+                                    key = { "cw_${it.first.uniqueFileId.ifBlank { it.first.itemKey }}" },
                                     contentType = { "cw_card" }
                                 ) { (item, progress) ->
                                     val openDetails = {
@@ -305,13 +324,15 @@ fun WatchNowScreen(
                     item(key = "shelf_active_downloads", contentType = "shelf") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             AppleTvSectionHeader(title = "Active Downloads")
+                            val adIsolation = rememberHorizontalScrollIsolation()
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.nestedScroll(adIsolation)
                             ) {
                                 items(
                                     items = activeDownloadTasks,
-                                    key = { "ad_${it.first.itemKey}" },
+                                    key = { "ad_${it.first.uniqueFileId.ifBlank { it.first.itemKey }}" },
                                     contentType = { "ad_card" }
                                 ) { (item, task) ->
                                     ActiveDownloadLandscapeCard(
@@ -336,9 +357,14 @@ fun WatchNowScreen(
                     item(key = "shelf_tv_series", contentType = "shelf") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             AppleTvSectionHeader(title = "TV Series")
+                            val tvRowState = rememberLazyListState()
+                            val tvIsolation = rememberHorizontalScrollIsolation()
                             LazyRow(
+                                state = tvRowState,
+                                flingBehavior = rememberSnapFlingBehavior(lazyListState = tvRowState),
                                 contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.nestedScroll(tvIsolation)
                             ) {
                                 items(
                                     items = groupedLibrary.seriesFolders,
@@ -352,6 +378,7 @@ fun WatchNowScreen(
                                         subtitle = "${folder.seasons.size}S • ${folder.totalEpisodes} Eps",
                                         badgeText = "SERIES",
                                         artworkPath = folder.posterPath,
+                                        cacheKey = "series_${folder.seriesTitle}",
                                         isSelectionMode = isSelectionMode,
                                         isSelected = selected,
                                         onClick = {
@@ -376,14 +403,19 @@ fun WatchNowScreen(
                 if (groupedLibrary.movies.isNotEmpty()) {
                     item(key = "shelf_movies", contentType = "shelf") {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            AppleTvSectionHeader(title = "Recently Added Movies")
+                            AppleTvSectionHeader(title = "Movies")
+                            val moviesRowState = rememberLazyListState()
+                            val moviesIsolation = rememberHorizontalScrollIsolation()
                             LazyRow(
+                                state = moviesRowState,
+                                flingBehavior = rememberSnapFlingBehavior(lazyListState = moviesRowState),
                                 contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.nestedScroll(moviesIsolation)
                             ) {
                                 items(
                                     items = groupedLibrary.movies,
-                                    key = { "movie_${it.item.itemKey}" },
+                                    key = { "movie_${it.item.uniqueFileId.ifBlank { it.item.itemKey }}" },
                                     contentType = { "movie_card" }
                                 ) { movie ->
                                     val tags = remember(movie.item.fileName) {
@@ -404,6 +436,7 @@ fun WatchNowScreen(
                                         subtitle = subtitle,
                                         badgeText = badge,
                                         artworkPath = MediaGroupingEngine.resolveArtworkPath(movie.item),
+                                        cacheKey = movie.item.uniqueFileId.ifBlank { movie.item.itemKey },
                                         progressFraction = progress,
                                         isSaved = ChunkDownloadManager.lookupTaskState(catalogDownloads, movie.item)?.status is DownloadStatus.Completed,
                                         isSelectionMode = isSelectionMode,
@@ -427,7 +460,7 @@ fun WatchNowScreen(
                 }
             }
 
-            // Translucent Top Header Overlay
+            // Minimal Frosted-Glass Top Header Overlay
             AppleTvWatchNowHeader(
                 connectionState = connectionState,
                 allowedUserId = allowedUserId,
@@ -458,35 +491,31 @@ private fun AppleTvWatchNowHeader(
             .statusBarsPadding()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Home",
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold,
-                color = AppleTvColors.TextPrimary,
-                style = androidx.compose.ui.text.TextStyle(
-                    shadow = Shadow(
-                        color = Color.Black.copy(alpha = 0.55f),
-                        blurRadius = 10f
-                    )
+        Text(
+            text = "Home",
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            color = AppleTvColors.TextPrimary,
+            style = androidx.compose.ui.text.TextStyle(
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.55f),
+                    blurRadius = 10f
                 )
-            )
+            ),
+            modifier = Modifier.align(Alignment.Center)
+        )
 
-            Box {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .liquidGlass(CircleShape)
-                        .clickable { profileMenuExpanded = true }
-                        .bounceClick(targetScale = 0.92f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Person,
+        Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .frostedGlass(CircleShape)
+                    .clickable { profileMenuExpanded = true }
+                    .bounceClick(targetScale = 0.92f),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Person,
                         contentDescription = "Profile & Settings",
                         tint = AppleTvColors.TextPrimary,
                         modifier = Modifier.size(19.dp)
@@ -521,7 +550,7 @@ private fun AppleTvWatchNowHeader(
                         Box(
                             modifier = Modifier
                                 .width(232.dp)
-                                .liquidGlass(
+                                .frostedGlass(
                                     shape = RoundedCornerShape(18.dp),
                                     tintAlpha = 0.62f
                                 )
@@ -640,6 +669,19 @@ private fun AppleTvWatchNowHeader(
             }
         }
     }
+
+@Composable
+private fun rememberHorizontalScrollIsolation(): NestedScrollConnection = remember {
+    object : NestedScrollConnection {
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource
+        ): Offset = Offset(x = available.x, y = 0f)
+
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+            Velocity(x = available.x, y = 0f)
+    }
 }
 
 @Composable
@@ -655,112 +697,238 @@ private fun AppleTvHeroPager(
     val heroHeight = (configuration.screenHeightDp.dp * 0.62f).coerceIn(420.dp, 580.dp)
     val heroTitleSize = if (configuration.screenWidthDp < 360) 24.sp else 30.sp
 
+    androidx.compose.runtime.LaunchedEffect(entries.size) {
+        if (entries.size <= 1) return@LaunchedEffect
+        while (isActive) {
+            snapshotFlow { pagerState.isScrollInProgress }.first { !it }
+            kotlinx.coroutines.delay(3_800L)
+            if (!pagerState.isScrollInProgress) {
+                val nextPage = (pagerState.currentPage + 1) % entries.size
+                try {
+                    pagerState.animateScrollToPage(
+                        page = nextPage,
+                        animationSpec = androidx.compose.animation.core.tween(
+                            durationMillis = 800,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                        )
+                    )
+                } catch (_: CancellationException) {
+                    coroutineContext.ensureActive()
+                }
+            }
+        }
+    }
+
+    val heroScrollIsolation = rememberHorizontalScrollIsolation()
+    val parallaxPx = with(LocalDensity.current) { 16.dp.toPx() }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        HorizontalPager(
-            state = pagerState,
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(heroHeight)
-        ) { page ->
-            val entry = entries[page]
-            val title = when (entry) {
-                is MovieEntry -> entry.cleanTitle
-                is SeriesFolder -> entry.seriesTitle
-            }
-            val techTags = remember(entry) {
-                when (entry) {
-                    is MovieEntry -> EtaFormatter.extractTechnicalTags(entry.item.fileName)
-                    is SeriesFolder -> entry.seasons.firstOrNull()?.episodes?.firstOrNull()?.item?.let {
-                        EtaFormatter.extractTechnicalTags(it.fileName)
-                    } ?: emptyList()
+                .clipToBounds()
+        ) {
+            // Stacked Cross-Dissolve + Feather-Edge Layered Hero Stage (eliminates vertical seam)
+            if (entries.isNotEmpty()) {
+                val currentIdx = pagerState.currentPage.coerceIn(0, entries.lastIndex)
+                val offset = pagerState.currentPageOffsetFraction
+                val absOffset = kotlin.math.abs(offset).coerceIn(0f, 1f)
+                val adjacentIdx = when {
+                    offset > 0.001f -> (currentIdx + 1).coerceAtMost(entries.lastIndex)
+                    offset < -0.001f -> (currentIdx - 1).coerceAtLeast(0)
+                    else -> currentIdx
                 }
-            }
-            val metadataLine = remember(entry, techTags) {
-                when (entry) {
-                    is MovieEntry -> {
-                        (listOf("Movie") + techTags.take(2)).joinToString(" • ")
-                    }
-                    is SeriesFolder -> {
-                        val tags = listOf("TV Show") + techTags.take(2)
-                        tags.joinToString(" • ")
-                    }
-                }
-            }
-            val statusSubLine = remember(entry, page) {
-                when (entry) {
-                    is MovieEntry -> "#${page + 1} in Your Library • ${formatFileSize(entry.item.fileSize)}"
-                    is SeriesFolder -> "#${page + 1} in Your Library • ${entry.seasons.size} Seasons • ${entry.totalEpisodes} Eps"
-                }
-            }
-            val artworkPath = remember(entry) {
-                when (entry) {
-                    is MovieEntry -> MediaGroupingEngine.resolveArtworkPath(entry.item)
-                    is SeriesFolder -> entry.posterPath
-                }
-            }
-            val palette = remember(title) { posterPaletteForTitle(title) }
 
-            val isSaved = when (entry) {
-                is MovieEntry -> ChunkDownloadManager.lookupTaskState(downloads, entry.item)?.status is DownloadStatus.Completed
-                is SeriesFolder -> {
-                    val eps = entry.seasons.flatMap { it.episodes }.map { it.item }
-                    eps.isNotEmpty() && eps.all { ChunkDownloadManager.lookupTaskState(downloads, it)?.status is DownloadStatus.Completed }
-                }
-            }
-            val isDownloading = when (entry) {
-                is MovieEntry -> {
-                    val st = ChunkDownloadManager.lookupTaskState(downloads, entry.item)?.status
-                    st is DownloadStatus.Downloading || st is DownloadStatus.Reconnecting || st is DownloadStatus.FloodWait
-                }
-                is SeriesFolder -> {
-                    entry.seasons.flatMap { it.episodes }.any {
-                        val st = ChunkDownloadManager.lookupTaskState(downloads, it.item)?.status
-                        st is DownloadStatus.Downloading || st is DownloadStatus.Reconnecting
+                if (adjacentIdx != currentIdx) {
+                    val incoming = entries[adjacentIdx]
+                    val inTitle = when (incoming) {
+                        is MovieEntry -> incoming.cleanTitle
+                        is SeriesFolder -> incoming.seriesTitle
                     }
+                    val inArtwork = when (incoming) {
+                        is MovieEntry -> incoming.item.backdropUrl?.takeIf(String::isNotBlank)
+                            ?: MediaGroupingEngine.resolveArtworkPath(incoming.item)
+                        is SeriesFolder -> incoming.backdropUrl?.takeIf(String::isNotBlank)
+                            ?: incoming.posterPath
+                    }
+                    val inCacheKey = when (incoming) {
+                        is MovieEntry -> incoming.item.uniqueFileId.ifBlank { incoming.item.itemKey }
+                        is SeriesFolder -> "series_${incoming.seriesTitle}"
+                    }
+                    val inShift = (if (offset > 0f) 1f - absOffset else -(1f - absOffset)) * parallaxPx
+                    ArtworkBackdrop(
+                        artworkPath = inArtwork,
+                        fallbackColors = posterPaletteForTitle(inTitle),
+                        contentDescription = inTitle,
+                        cacheKey = inCacheKey,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                alpha = absOffset
+                                val scale = 1.04f - (0.04f * absOffset)
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = inShift
+                            }
+                    )
                 }
-            }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable { onOpenDetails(entry) }
-            ) {
+                val outgoing = entries[currentIdx]
+                val outTitle = when (outgoing) {
+                    is MovieEntry -> outgoing.cleanTitle
+                    is SeriesFolder -> outgoing.seriesTitle
+                }
+                val outArtwork = when (outgoing) {
+                    is MovieEntry -> outgoing.item.backdropUrl?.takeIf(String::isNotBlank)
+                        ?: MediaGroupingEngine.resolveArtworkPath(outgoing.item)
+                    is SeriesFolder -> outgoing.backdropUrl?.takeIf(String::isNotBlank)
+                        ?: outgoing.posterPath
+                }
+                val outCacheKey = when (outgoing) {
+                    is MovieEntry -> outgoing.item.uniqueFileId.ifBlank { outgoing.item.itemKey }
+                    is SeriesFolder -> "series_${outgoing.seriesTitle}"
+                }
                 ArtworkBackdrop(
-                    artworkPath = artworkPath,
-                    fallbackColors = palette,
-                    contentDescription = title,
-                    modifier = Modifier.fillMaxSize()
+                    artworkPath = outArtwork,
+                    fallbackColors = posterPaletteForTitle(outTitle),
+                    contentDescription = outTitle,
+                    cacheKey = outCacheKey,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = if (adjacentIdx != currentIdx) 1f - absOffset else 1f
+                            val scale = if (adjacentIdx != currentIdx) 1f + (0.04f * absOffset) else 1f
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = if (adjacentIdx != currentIdx) -offset * parallaxPx else 0f
+                        }
                 )
+
+                // Soft left/right 8% edge vignette masks
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0.0f to Color.Black.copy(alpha = 0.35f),
+                                0.08f to Color.Transparent,
+                                0.92f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.35f)
+                            )
+                        )
+                )
+                // Deep top/bottom OLED scrim fading seamlessly into pure #000000
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = 0.22f),
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.75f),
-                                    AppleTvColors.Background
-                                )
+                                0.0f to Color.Black.copy(alpha = 0.22f),
+                                0.35f to Color.Transparent,
+                                0.72f to Color.Black.copy(alpha = 0.90f),
+                                0.90f to Color.Black,
+                                1.0f to Color.Black
                             )
                         )
                 )
+            }
+
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(heroScrollIsolation)
+            ) { page ->
+                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                val pageAbsOffset = kotlin.math.abs(pageOffset).coerceIn(0f, 1f)
+                val entry = entries[page]
+                val title = when (entry) {
+                    is MovieEntry -> entry.cleanTitle
+                    is SeriesFolder -> entry.seriesTitle
+                }
+                val techTags = remember(entry) {
+                    when (entry) {
+                        is MovieEntry -> EtaFormatter.extractTechnicalTags(entry.item.fileName)
+                        is SeriesFolder -> entry.seasons.firstOrNull()?.episodes?.firstOrNull()?.item?.let {
+                            EtaFormatter.extractTechnicalTags(it.fileName)
+                        } ?: emptyList()
+                    }
+                }
+                val metadataLine = remember(entry, techTags) {
+                    when (entry) {
+                        is MovieEntry -> {
+                            (listOf("Movie") + techTags.take(2)).joinToString(" • ")
+                        }
+                        is SeriesFolder -> {
+                            val tags = listOf("TV Show") + techTags.take(2)
+                            tags.joinToString(" • ")
+                        }
+                    }
+                }
+                val statusSubLine = remember(entry, page) {
+                    when (entry) {
+                        is MovieEntry -> "#${page + 1} in Your Library • ${formatFileSize(entry.item.fileSize)}"
+                        is SeriesFolder -> "#${page + 1} in Your Library • ${entry.seasons.size} Seasons • ${entry.totalEpisodes} Eps"
+                    }
+                }
+                val clearLogoUrl = remember(entry) {
+                    when (entry) {
+                        is MovieEntry -> entry.item.clearLogoUrl?.takeIf(String::isNotBlank)
+                        is SeriesFolder -> entry.clearLogoUrl?.takeIf(String::isNotBlank)
+                    }
+                }
+                val cacheKey = remember(entry) {
+                    when (entry) {
+                        is MovieEntry -> entry.item.uniqueFileId.ifBlank { entry.item.itemKey }
+                        is SeriesFolder -> "series_${entry.seriesTitle}"
+                    }
+                }
+
+                val isSaved = when (entry) {
+                    is MovieEntry -> ChunkDownloadManager.lookupTaskState(downloads, entry.item)?.status is DownloadStatus.Completed
+                    is SeriesFolder -> {
+                        val eps = entry.seasons.flatMap { it.episodes }.map { it.item }
+                        eps.isNotEmpty() && eps.all { ChunkDownloadManager.lookupTaskState(downloads, it)?.status is DownloadStatus.Completed }
+                    }
+                }
+                val isDownloading = when (entry) {
+                    is MovieEntry -> {
+                        val st = ChunkDownloadManager.lookupTaskState(downloads, entry.item)?.status
+                        st is DownloadStatus.Downloading || st is DownloadStatus.Reconnecting || st is DownloadStatus.FloodWait
+                    }
+                    is SeriesFolder -> {
+                        entry.seasons.flatMap { it.episodes }.any {
+                            val st = ChunkDownloadManager.lookupTaskState(downloads, it.item)?.status
+                            st is DownloadStatus.Downloading || st is DownloadStatus.Reconnecting
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            alpha = (1f - (pageAbsOffset * 1.15f)).coerceIn(0f, 1f)
+                        }
+                        .clickable { onOpenDetails(entry) }
+                ) {
 
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 36.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // Centered "New" translucent glass pill badge
                     Box(
                         modifier = Modifier
-                            .liquidGlass(CircleShape)
+                            .frostedGlass(CircleShape)
                             .padding(horizontal = 12.dp, vertical = 4.dp)
                     ) {
                         Text(
@@ -771,16 +939,15 @@ private fun AppleTvHeroPager(
                         )
                     }
 
-                    // Large uppercase cinema-style title
-                    Text(
-                        text = title.uppercase(Locale.US),
+                    // ClearLogo overlay (with bold typography fallback)
+                    ClearLogoOrTitle(
+                        title = title.uppercase(Locale.US),
+                        clearLogoUrl = clearLogoUrl,
+                        cacheKey = cacheKey,
                         fontSize = heroTitleSize,
                         fontWeight = FontWeight.Black,
                         letterSpacing = 1.5.sp,
-                        color = AppleTvColors.TextPrimary,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        maxLogoHeight = 76.dp
                     )
 
                     // Centered metadata line: tv+ badge + Movie / TV Show • 1080p • HEVC
@@ -857,7 +1024,7 @@ private fun AppleTvHeroPager(
                         Box(
                             modifier = Modifier
                                 .size(46.dp)
-                                .liquidGlass(CircleShape)
+                                .frostedGlass(CircleShape)
                                 .clickable {
                                     if (isSaved) onOpenDetails(entry) else onDownloadOrToggleEntry(entry)
                                 }
@@ -879,32 +1046,44 @@ private fun AppleTvHeroPager(
                     }
                 }
             }
-        }
+            }
 
-        // Apple TV Page Indicator Dots (elongated 18.dp x 5.dp active pill, 5.dp circles)
-        if (entries.size > 1) {
-            Row(
-                modifier = Modifier.padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                repeat(entries.size) { idx ->
-                    val active = pagerState.currentPage == idx
-                    val dotWidth by animateDpAsState(
-                        targetValue = if (active) 18.dp else 5.dp,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "heroDotWidth"
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(dotWidth)
-                            .height(5.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (active) AppleTvColors.TextPrimary
-                                else AppleTvColors.TextPrimary.copy(alpha = 0.35f)
-                            )
-                    )
+            // Solid pure-black bottom seal preventing any scaled hero pixel from leaking below
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(12.dp)
+                    .background(Color.Black)
+                    .align(Alignment.BottomCenter)
+            )
+
+            // Apple TV Page Indicator Dots embedded inside the seamless bottom black gradient zone
+            if (entries.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(top = 6.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(entries.size) { idx ->
+                        val active = pagerState.currentPage == idx
+                        val dotWidth by animateDpAsState(
+                            targetValue = if (active) 18.dp else 5.dp,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "heroDotWidth"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(dotWidth)
+                                .height(5.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (active) AppleTvColors.TextPrimary
+                                    else AppleTvColors.TextPrimary.copy(alpha = 0.35f)
+                                )
+                        )
+                    }
                 }
             }
         }
@@ -913,18 +1092,20 @@ private fun AppleTvHeroPager(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AppleTvPortraitPosterCard(
+internal fun AppleTvPortraitPosterCard(
     title: String,
     subtitle: String,
     badgeText: String?,
     artworkPath: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    cacheKey: String? = null,
     progressFraction: Float? = null,
     isSaved: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     isSelectionMode: Boolean = false,
-    isSelected: Boolean = false
+    isSelected: Boolean = false,
+    fillWidth: Boolean = false
 ) {
     val palette = remember(title) { posterPaletteForTitle(title) }
     val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
@@ -935,8 +1116,7 @@ private fun AppleTvPortraitPosterCard(
         label = "portraitSelScale"
     )
     Column(
-        modifier = modifier
-            .width(cardWidth)
+        modifier = (if (fillWidth) modifier.fillMaxWidth() else modifier.width(cardWidth))
             .graphicsLayer {
                 scaleX = selScale
                 scaleY = selScale
@@ -952,14 +1132,15 @@ private fun AppleTvPortraitPosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(AppleTvColors.CardSurface)
+                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
         ) {
             ArtworkBackdrop(
                 artworkPath = artworkPath,
                 fallbackColors = palette,
                 contentDescription = title,
-                cacheKey = title,
+                cacheKey = cacheKey ?: title,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -1058,15 +1239,36 @@ private fun AppleTvPortraitPosterCard(
 @Composable
 internal fun AppleTvSectionHeader(
     title: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
 ) {
-    Text(
-        text = title,
-        fontSize = 20.sp,
-        fontWeight = FontWeight.Bold,
-        color = AppleTvColors.TextPrimary,
-        modifier = modifier.padding(horizontal = 16.dp)
-    )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = AppleTvColors.TextPrimary
+        )
+        if (actionLabel != null && onAction != null) {
+            Text(
+                text = actionLabel,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AppleTvColors.TextSecondary,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1228,16 +1430,18 @@ private fun ActiveDownloadLandscapeCard(
                     .align(Alignment.TopStart)
                     .padding(8.dp)
             )
-            FluidDownloadProgressBar(
-                progress = taskState.progress,
-                color = AppleTvColors.TextPrimary,
-                trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.30f),
-                shape = RoundedCornerShape(0.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(3.dp)
-            )
+            androidx.compose.runtime.key(item.itemKey) {
+                FluidDownloadProgressBar(
+                    progress = taskState.progress,
+                    color = AppleTvColors.TextPrimary,
+                    trackColor = AppleTvColors.TextPrimary.copy(alpha = 0.30f),
+                    shape = RoundedCornerShape(0.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                )
+            }
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
@@ -1250,6 +1454,49 @@ private fun ActiveDownloadLandscapeCard(
             )
             ActiveDownloadSubCaption(totalBytes = item.fileSize, taskState = taskState)
         }
+    }
+}
+
+@Composable
+internal fun ClearLogoOrTitle(
+    title: String,
+    clearLogoUrl: String?,
+    cacheKey: String,
+    fontSize: androidx.compose.ui.unit.TextUnit,
+    fontWeight: FontWeight = FontWeight.Bold,
+    letterSpacing: androidx.compose.ui.unit.TextUnit = androidx.compose.ui.unit.TextUnit.Unspecified,
+    maxLogoHeight: androidx.compose.ui.unit.Dp = 72.dp
+) {
+    val context = LocalContext.current
+    var logoFailed by remember(clearLogoUrl) { mutableStateOf(false) }
+
+    if (!clearLogoUrl.isNullOrBlank() && !logoFailed) {
+        coil.compose.AsyncImage(
+            model = coil.request.ImageRequest.Builder(context)
+                .data(clearLogoUrl)
+                .memoryCacheKey("logo_$cacheKey")
+                .diskCacheKey("logo_$cacheKey")
+                .placeholderMemoryCacheKey("logo_$cacheKey")
+                .crossfade(0)
+                .build(),
+            contentDescription = title,
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+            onError = { logoFailed = true },
+            modifier = Modifier
+                .fillMaxWidth(0.74f)
+                .heightIn(max = maxLogoHeight)
+        )
+    } else {
+        Text(
+            text = title,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            letterSpacing = letterSpacing,
+            color = AppleTvColors.TextPrimary,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1326,6 +1573,7 @@ internal fun AppleTvLandscapeCard(
     artworkPath: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    cacheKey: String? = null,
     progressFraction: Float? = null,
     isSaved: Boolean = false,
     onLongClick: (() -> Unit)? = null,
@@ -1363,7 +1611,7 @@ internal fun AppleTvLandscapeCard(
                 artworkPath = artworkPath,
                 fallbackColors = palette,
                 contentDescription = title,
-                cacheKey = title,
+                cacheKey = cacheKey ?: title,
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -1458,7 +1706,7 @@ internal fun AppleTvLandscapeCard(
 @Composable
 internal fun AppleTvEmptyState(
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null
 ) {
@@ -1468,38 +1716,13 @@ internal fun AppleTvEmptyState(
             .padding(32.dp),
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = title,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = AppleTvColors.TextPrimary,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = subtitle,
-                fontSize = 14.sp,
-                color = AppleTvColors.TextSecondary,
-                textAlign = TextAlign.Center
-            )
-            if (actionLabel != null && onAction != null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Button(
-                    onClick = onAction,
-                    shape = RoundedCornerShape(50),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AppleTvColors.TextPrimary,
-                        contentColor = AppleTvColors.Background
-                    ),
-                    modifier = Modifier.bounceClick(targetScale = 0.96f)
-                ) {
-                    Text(actionLabel, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
+        Text(
+            text = "No media",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White.copy(alpha = 0.55f),
+            textAlign = TextAlign.Center
+        )
     }
 }
 

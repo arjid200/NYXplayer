@@ -14,10 +14,11 @@ sealed interface HeaderCheckResult {
 object MediaSecurityValidator {
 
     const val HEADER_INSPECT_BYTES = 64 * 1024
-    private const val CONTAINER_SCAN_LIMIT = 4096
+    private const val CONTAINER_SCAN_LIMIT = 16 * 1024
 
     val ALLOWED_VIDEO_EXTENSIONS = setOf(
-        "mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "flv"
+        "mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "flv",
+        "m2ts", "mts", "mpg", "mpeg", "vob", "3gp", "3g2", "wmv", "asf", "ogv", "divx", "f4v"
     )
 
     val BLOCKED_DANGEROUS_EXTENSIONS = setOf(
@@ -44,7 +45,9 @@ object MediaSecurityValidator {
         "image/svg+xml"
     )
 
-    private val ISO_BMFF_BOXES = listOf("ftyp", "moov", "mdat", "wide", "free")
+    private val ISO_BMFF_BOXES = listOf(
+        "ftyp", "moov", "mdat", "wide", "free", "skip", "meta", "udta", "moof", "styp", "sidx", "uuid", "pnot"
+    )
 
     private val ILLEGAL_FAT_CHARS = Regex("""[:*?"<>|/\\]+""")
 
@@ -82,10 +85,10 @@ object MediaSecurityValidator {
             return false
         }
 
-        return if (ext.isNotBlank()) {
-            ext in ALLOWED_VIDEO_EXTENSIONS
-        } else {
-            normalizedMime.startsWith("video/")
+        return when {
+            normalizedMime.startsWith("video/") -> true
+            ext.isNotBlank() -> ext in ALLOWED_VIDEO_EXTENSIONS
+            else -> false
         }
     }
 
@@ -251,12 +254,53 @@ object MediaSecurityValidator {
             return true
         }
 
-        // MPEG-TS (0x47 sync byte at 188-byte intervals)
-        for (i in 0 until min(limit, 188)) {
+        // Ogg / Ogv ('OggS')
+        if (limit >= 4 &&
+            bytes[0] == 'O'.code.toByte() &&
+            bytes[1] == 'g'.code.toByte() &&
+            bytes[2] == 'g'.code.toByte() &&
+            bytes[3] == 'S'.code.toByte()
+        ) {
+            return true
+        }
+
+        // ASF / WMV (30 26 B2 75 8E 66 CF 11)
+        if (limit >= 8 &&
+            bytes[0] == 0x30.toByte() &&
+            bytes[1] == 0x26.toByte() &&
+            bytes[2] == 0xB2.toByte() &&
+            bytes[3] == 0x75.toByte()
+        ) {
+            return true
+        }
+
+        // ID3-prefixed streams ('ID3')
+        if (limit >= 3 &&
+            bytes[0] == 'I'.code.toByte() &&
+            bytes[1] == 'D'.code.toByte() &&
+            bytes[2] == '3'.code.toByte()
+        ) {
+            return true
+        }
+
+        // MPEG-PS / VOB / MPG pack or video header (00 00 01 BA / B3 / B9 / BB)
+        for (i in 0..(limit - 4)) {
+            if (bytes[i] == 0x00.toByte() &&
+                bytes[i + 1] == 0x00.toByte() &&
+                bytes[i + 2] == 0x01.toByte() &&
+                (bytes[i + 3] == 0xBA.toByte() || bytes[i + 3] == 0xB3.toByte())
+            ) {
+                return true
+            }
+        }
+
+        // MPEG-TS (0x47 sync byte at 188-byte or 192-byte M2TS BDAV intervals)
+        for (i in 0 until min(limit, 192)) {
             if (bytes[i] == 0x47.toByte()) {
-                if (i + 188 < limit) {
-                    if (bytes[i + 188] == 0x47.toByte()) return true
-                } else if (i == 0) {
+                if ((i + 188 < limit && bytes[i + 188] == 0x47.toByte()) ||
+                    (i + 192 < limit && bytes[i + 192] == 0x47.toByte()) ||
+                    (i == 0 && limit <= 188)
+                ) {
                     return true
                 }
             }
