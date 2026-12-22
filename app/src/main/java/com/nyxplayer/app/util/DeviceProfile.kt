@@ -23,22 +23,15 @@ object DeviceProfile {
     }
 
     fun isLowRamDevice(context: Context): Boolean {
-        if (isTelevision(context)) {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                ?: return true
-            val memInfo = ActivityManager.MemoryInfo()
-            am.getMemoryInfo(memInfo)
-            return am.isLowRamDevice || memInfo.totalMem <= LOW_RAM_THRESHOLD_BYTES
-        }
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            ?: return false
+            ?: return isTelevision(context)
         val memInfo = ActivityManager.MemoryInfo()
         am.getMemoryInfo(memInfo)
         return am.isLowRamDevice || memInfo.totalMem <= LOW_RAM_THRESHOLD_BYTES
     }
 
     fun isLowRamOrTv(context: Context): Boolean {
-        return isTelevision(context) || isLowRamDevice(context)
+        return isLowRamDevice(context)
     }
 
     fun supportsHardwareBitmaps(): Boolean {

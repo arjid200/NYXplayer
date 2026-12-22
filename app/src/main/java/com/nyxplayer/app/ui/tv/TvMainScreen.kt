@@ -3,8 +3,12 @@ package com.nyxplayer.app.ui.tv
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -105,6 +109,7 @@ fun TvMainScreen(
 ) {
     val context = LocalContext.current
     var currentTab by rememberSaveable { mutableStateOf(TvTab.HOME) }
+    var focusedTab by rememberSaveable { mutableStateOf(TvTab.HOME) }
     var selectedDetailKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     val searchTabFocus = remember { FocusRequester() }
@@ -189,13 +194,35 @@ fun TvMainScreen(
         }
     }
 
+    LaunchedEffect(focusedTab) {
+        if (focusedTab != currentTab) {
+            kotlinx.coroutines.delay(85)
+            if (focusedTab == TvTab.SETTINGS && credentials == null) {
+                onOpenSettings()
+            } else {
+                currentTab = focusedTab
+                if (focusedTab == TvTab.HOME) {
+                    homeListState.scrollToItem(0)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (selectedEntry == null) {
             runCatching { homeTabFocus.requestFocus() }
         }
     }
 
-    val detailEntry = selectedEntry
+    AnimatedContent(
+        targetState = selectedEntry,
+        transitionSpec = {
+            (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                scaleIn(initialScale = 0.97f, animationSpec = tween(180, easing = FastOutSlowInEasing)))
+                .togetherWith(fadeOut(tween(130, easing = FastOutSlowInEasing)))
+        },
+        label = "tvDetailTransition"
+    ) { detailEntry ->
     if (detailEntry != null) {
         TvDetailScreen(
             entry = detailEntry,
@@ -217,7 +244,12 @@ fun TvMainScreen(
                 .fillMaxSize()
                 .background(Color.Black)
         ) {
-            when (currentTab) {
+            Crossfade(
+                targetState = currentTab,
+                animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                label = "tvTabCrossfade"
+            ) { tab ->
+            when (tab) {
                 TvTab.HOME -> {
                     TvWatchNowScreen(
                         groupedLibrary = groupedLibrary,
@@ -284,38 +316,42 @@ fun TvMainScreen(
                     }
                 }
             }
+            }
 
             // Top Floating Frosted Pill Bar
             TvTopTabBar(
                 currentTab = currentTab,
                 onSelectTab = { tab ->
+                    focusedTab = tab
                     if (tab == TvTab.SETTINGS && credentials == null) {
                         onOpenSettings()
                     } else {
                         currentTab = tab
                         if (tab == TvTab.HOME) {
-                            tvScope.launch { homeListState.animateScrollToItem(0) }
+                            tvScope.launch { homeListState.scrollToItem(0) }
                         }
                     }
                 },
                 onTabFocused = { tab ->
-                    if (tab == TvTab.HOME) {
-                        tvScope.launch { homeListState.animateScrollToItem(0) }
-                    }
+                    focusedTab = tab
                 },
                 onMoveDownToContent = { tab ->
                     if (tab == TvTab.HOME) {
-                        tvScope.launch { homeListState.animateScrollToItem(0) }
+                        tvScope.launch { homeListState.scrollToItem(0) }
                     }
                     val target = when (tab) {
-                        TvTab.HOME -> heroPlayFocus
-                        TvTab.MOVIES -> moviesFirstFocus
-                        TvTab.TV_SHOWS -> tvShowsFirstFocus
-                        TvTab.LIBRARY -> libraryFirstFocus
-                        TvTab.SETTINGS -> settingsFirstFocus
+                        TvTab.HOME -> if (groupedLibrary.allEntries.isNotEmpty()) heroPlayFocus else null
+                        TvTab.MOVIES -> if (groupedLibrary.movies.isNotEmpty()) moviesFirstFocus else null
+                        TvTab.TV_SHOWS -> if (groupedLibrary.seriesFolders.isNotEmpty()) tvShowsFirstFocus else null
+                        TvTab.LIBRARY -> if (localFiles.isNotEmpty()) libraryFirstFocus else null
+                        TvTab.SETTINGS -> if (credentials != null) settingsFirstFocus else null
                         TvTab.SEARCH -> searchFieldFocus
                     }
-                    runCatching { target.requestFocus() }
+                    if (target != null) {
+                        runCatching { target.requestFocus() }.isSuccess
+                    } else {
+                        false
+                    }
                 },
                 tabFocusRequesters = tabFocusRequesters,
                 modifier = Modifier
@@ -323,6 +359,7 @@ fun TvMainScreen(
                     .padding(top = TvMetrics.SafeVertical, start = TvMetrics.SafeHorizontal, end = TvMetrics.SafeHorizontal)
             )
         }
+    }
     }
 }
 

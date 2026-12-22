@@ -1,5 +1,6 @@
 package com.nyxplayer.app.ui.tv
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -99,7 +100,7 @@ fun TvTopTabBar(
     currentTab: TvTab,
     onSelectTab: (TvTab) -> Unit,
     onTabFocused: (TvTab) -> Unit = {},
-    onMoveDownToContent: (TvTab) -> Unit = {},
+    onMoveDownToContent: (TvTab) -> Boolean = { false },
     modifier: Modifier = Modifier,
     tabFocusRequesters: Map<TvTab, FocusRequester> = emptyMap()
 ) {
@@ -123,14 +124,32 @@ fun TvTopTabBar(
                 val requester = tabFocusRequesters[tab]
                 val leftTarget = if (tabIndex > 0) tabFocusRequesters[tabs[tabIndex - 1]] else FocusRequester.Cancel
                 val rightTarget = if (tabIndex < tabs.lastIndex) tabFocusRequesters[tabs[tabIndex + 1]] else FocusRequester.Cancel
-                val pillBg = when {
-                    isFocused -> Color(0xFF4A4B52)
-                    isSelected -> Color(0xFF32333A)
-                    else -> Color.Transparent
-                }
+                val pillBg by animateColorAsState(
+                    targetValue = when {
+                        isFocused -> Color(0xFF4A4B52)
+                        isSelected -> Color(0xFF32333A)
+                        else -> Color.Transparent
+                    },
+                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                    label = "tvTabBg"
+                )
+                val tabScale by animateFloatAsState(
+                    targetValue = if (isFocused) 1.06f else 1.0f,
+                    animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+                    label = "tvTabScale"
+                )
+                val iconTint by animateColorAsState(
+                    targetValue = if (isSelected || isFocused) Color.White else AppleTvColors.MetadataLight.copy(alpha = 0.72f),
+                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                    label = "tvTabTint"
+                )
 
                 Box(
                     modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = tabScale
+                            scaleY = tabScale
+                        }
                         .then(if (requester != null) Modifier.focusRequester(requester) else Modifier)
                         .focusProperties {
                             if (leftTarget != null) left = leftTarget
@@ -141,9 +160,6 @@ fun TvTopTabBar(
                             isFocused = state.isFocused
                             if (state.isFocused) {
                                 onTabFocused(tab)
-                                if (currentTab != tab) {
-                                    onSelectTab(tab)
-                                }
                             }
                         }
                         .focusable()
@@ -175,7 +191,7 @@ fun TvTopTabBar(
                     Icon(
                         imageVector = if (isSelected || isFocused) tab.selectedIcon else tab.unselectedIcon,
                         contentDescription = tab.label,
-                        tint = if (isSelected || isFocused) Color.White else AppleTvColors.MetadataLight.copy(alpha = 0.72f),
+                        tint = iconTint,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -194,43 +210,50 @@ fun TvFrostedPillButton(
     focusRequester: FocusRequester? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val bgColor = when {
-        isPrimary && isFocused -> Color.White
-        isPrimary -> Color.White.copy(alpha = 0.90f)
-        isFocused -> Color.White.copy(alpha = 0.28f)
-        else -> Color(0xFF242428).copy(alpha = 0.78f)
-    }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.04f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+        label = "tvPillScale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            isPrimary && isFocused -> Color.White
+            isPrimary -> Color.White.copy(alpha = 0.90f)
+            isFocused -> Color.White.copy(alpha = 0.28f)
+            else -> Color(0xFF242428).copy(alpha = 0.78f)
+        },
+        animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing),
+        label = "tvPillBg"
+    )
     val contentColor = if (isPrimary) Color.Black else Color.White
-    val borderColor = when {
-        isFocused -> Color.White
-        isPrimary -> Color.Transparent
-        else -> Color.White.copy(alpha = 0.18f)
-    }
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> Color.White
+            isPrimary -> Color.Transparent
+            else -> Color.White.copy(alpha = 0.18f)
+        },
+        animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing),
+        label = "tvPillBorder"
+    )
 
     Row(
         modifier = modifier
+            .zIndex(if (isFocused) 1f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .clip(CircleShape)
             .background(bgColor)
             .border(1.5.dp, borderColor, CircleShape)
             .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
-            .onKeyEvent { event ->
-                if (event.type == KeyEventType.KeyUp &&
-                    (event.key.nativeKeyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
-                        event.key.nativeKeyCode == android.view.KeyEvent.KEYCODE_ENTER)
-                ) {
-                    onClick()
-                    true
-                } else {
-                    false
-                }
-            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick
             )
+            .focusable()
             .padding(horizontal = 18.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -265,6 +288,21 @@ fun TvPosterCard(
     focusRequester: FocusRequester? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.06f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+        label = "tvPosterScale"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White else Color(0x1EFFFFFF),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        label = "tvPosterBorder"
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (isFocused) Color.White else AppleTvColors.MetadataLight.copy(alpha = 0.88f),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        label = "tvPosterTitle"
+    )
     val fallbackPalette = remember(title) {
         listOf(Color(0xFF1C1F26), Color(0xFF0E1014))
     }
@@ -273,27 +311,21 @@ fun TvPosterCard(
     Column(
         modifier = modifier
             .width(TvMetrics.PosterWidth)
+            .zIndex(if (isFocused) 1f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { state ->
                 isFocused = state.isFocused
-            }
-            .focusable()
-            .onKeyEvent { event ->
-                if (event.type == KeyEventType.KeyUp &&
-                    (event.key.nativeKeyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
-                        event.key.nativeKeyCode == android.view.KeyEvent.KEYCODE_ENTER)
-                ) {
-                    onClick()
-                    true
-                } else {
-                    false
-                }
             }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick
-            ),
+            )
+            .focusable(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
@@ -304,7 +336,7 @@ fun TvPosterCard(
                 .background(Color(0xFF16171C))
                 .border(
                     width = 2.dp,
-                    color = if (isFocused) Color.White else Color(0x1EFFFFFF),
+                    color = borderColor,
                     shape = cardShape
                 )
         ) {
@@ -350,7 +382,7 @@ fun TvPosterCard(
         }
         Text(
             text = title,
-            color = if (isFocused) Color.White else AppleTvColors.MetadataLight.copy(alpha = 0.88f),
+            color = titleColor,
             fontSize = 12.sp,
             fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,

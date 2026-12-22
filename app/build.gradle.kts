@@ -54,7 +54,7 @@ android {
 
     defaultConfig {
         applicationId = "com.nyxplayer.app"
-        minSdk = 22
+        minSdk = 24
         targetSdk = 34
         multiDexEnabled = true
         versionCode = gitVersionCode().coerceAtLeast(1)

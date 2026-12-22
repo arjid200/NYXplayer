@@ -127,28 +127,31 @@ fun TvWatchNowScreen(
 
         if (continueWatchingItems.isNotEmpty()) {
             item(key = "tv_shelf_cw") {
-                TvPosterShelf(
-                    title = "Continue Watching",
-                    items = continueWatchingItems,
-                    keySelector = { it.first.itemKey },
-                    titleSelector = { (item, _) ->
-                        when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
+                val cwDisplay = remember(continueWatchingItems) {
+                    continueWatchingItems.map { (item, prog) ->
+                        val parsed = MediaGroupingEngine.parseFilename(item.fileName)
+                        val title = when (parsed) {
                             is ParsedMediaKind.SeriesEpisode -> parsed.seriesTitle
                             is ParsedMediaKind.Movie -> parsed.cleanTitle
                         }
-                    },
-                    subtitleSelector = { (item, _) ->
-                        when (val parsed = MediaGroupingEngine.parseFilename(item.fileName)) {
+                        val subtitle = when (parsed) {
                             is ParsedMediaKind.SeriesEpisode -> "S${parsed.seasonNumber} E${parsed.episodeNumber}"
                             is ParsedMediaKind.Movie -> null
                         }
-                    },
-                    posterSelector = { (item, _) -> item.posterPath },
+                        val frac = if (prog.durationMs > 0L) prog.positionMs.toFloat() / prog.durationMs.toFloat() else null
+                        Triple(item, title to subtitle, frac)
+                    }
+                }
+                TvPosterShelf(
+                    title = "Continue Watching",
+                    items = cwDisplay,
+                    keySelector = { it.first.itemKey },
+                    titleSelector = { it.second.first },
+                    subtitleSelector = { it.second.second },
+                    posterSelector = { it.first.posterPath },
                     badgeSelector = { null },
-                    progressSelector = { (_, prog) ->
-                        if (prog.durationMs > 0L) prog.positionMs.toFloat() / prog.durationMs.toFloat() else null
-                    },
-                    onItemClick = { (item, _) -> onPlayMedia(item) }
+                    progressSelector = { it.third },
+                    onItemClick = { onPlayMedia(it.first) }
                 )
             }
         }

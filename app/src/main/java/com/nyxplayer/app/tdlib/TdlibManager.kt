@@ -662,6 +662,10 @@ class TdlibManager(
         val extracted = messages.mapNotNull { message ->
             extractForwardedMedia(message, allowedUserId, secondaryIds)
         }
+        android.util.Log.e(
+            "NyxTdlib",
+            "ingestVideoMessages input=${messages.size} extracted=${extracted.size} unblock=$unblockDismissed"
+        )
         if (extracted.isEmpty()) return
 
         val itemsToIngest = if (unblockDismissed) {
@@ -835,7 +839,12 @@ class TdlibManager(
 
                 val allowedUserId = activeCredentials?.allowedUserId ?: credentials.allowedUserId
                 val secondaryIds = activeCredentials?.secondaryAllowedUserIds ?: credentials.secondaryAllowedUserIds
-                if (!isSenderAuthorized(senderUserId, allowedUserId, secondaryIds)) {
+                val authorized = isSenderAuthorized(senderUserId, allowedUserId, secondaryIds)
+                android.util.Log.e(
+                    "NyxTdlib",
+                    "UpdateNewMessage chat=${obj.message.chatId} msg=${obj.message.id} sender=$senderUserId allowed=$allowedUserId auth=$authorized content=${obj.message.content.javaClass.simpleName}"
+                )
+                if (!authorized) {
                     return
                 }
 

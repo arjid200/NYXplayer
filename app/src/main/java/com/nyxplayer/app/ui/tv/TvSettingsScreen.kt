@@ -263,7 +263,7 @@ fun TvSettingsScreen(
                 TvSettingsRow(
                     icon = Icons.Rounded.DeleteOutline,
                     title = if (confirmReset) "Confirm Sign Out & Reset Database?" else "Sign Out & Reset Database",
-                    subtitle = "NyxPlayer v${BuildConfig.VERSION_NAME} • Fire TV Edition",
+                    subtitle = "NyxPlayer v${BuildConfig.VERSION_NAME} • TV Edition",
                     actionLabel = if (confirmReset) "Confirm Reset" else "Reset",
                     isDestructive = true,
                     onClick = {

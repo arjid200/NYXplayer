@@ -1177,7 +1177,7 @@ fun PlayerScreen(
                                     exoPlayer.stop()
                                     isPreparingStream = false
                                     isBuffering = false
-                                    playbackErrorMsg = "10-bit HEVC (Main 10) is not supported by this Fire TV hardware"
+                                    playbackErrorMsg = "10-bit HEVC (Main 10) is not supported by this TV hardware"
                                     return
                                 }
                             }
@@ -1261,7 +1261,7 @@ fun PlayerScreen(
                 if (isRendererOrDecoderCapError && is10BitHevcOnLowRam) {
                     isPreparingStream = false
                     isBuffering = false
-                    playbackErrorMsg = "10-bit HEVC (Main 10) is not supported by this Fire TV hardware"
+                    playbackErrorMsg = "10-bit HEVC (Main 10) is not supported by this TV hardware"
                     return
                 }
                 if (isRendererOrDecoderCapError && !preferSoftwareRenderer && !DeviceProfile.isLowRamOrTv(context)) {
@@ -1305,7 +1305,7 @@ fun PlayerScreen(
                         val is10Bit = it.colorInfo?.lumaBitdepth == 10 ||
                             it.codecs?.contains(".2.", ignoreCase = true) == true
                         if (DeviceProfile.isLowRamOrTv(context) && (is4k || is10Bit)) {
-                            "Unsupported video profile on Fire TV (${it.sampleMimeType} ${it.width}x${it.height}${if (is10Bit) " 10-bit" else ""}). "
+                            "Unsupported video profile on this TV (${it.sampleMimeType} ${it.width}x${it.height}${if (is10Bit) " 10-bit" else ""}). "
                         } else ""
                     }.orEmpty()
                     playbackErrorMsg = codecHint + (error.localizedMessage ?: "Playback failed (${error.errorCodeName})")
@@ -1330,7 +1330,7 @@ fun PlayerScreen(
                         videoFmt?.codecs?.contains("hev", ignoreCase = true) == true ||
                         videoFmt?.codecs?.contains("hvc", ignoreCase = true) == true
                     if (isHevc) {
-                        softwareHevcWarningMsg = "10-bit HEVC exceeds this Fire TV hardware decoder; try an H.264 version"
+                        softwareHevcWarningMsg = "10-bit HEVC exceeds this TV's hardware decoder; try an H.264 version"
                     }
                 }
             }
