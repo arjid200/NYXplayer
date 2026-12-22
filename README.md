@@ -87,7 +87,7 @@ TELEGRAM_ALLOWED_USER_ID=
 2. Connect and install:
    ```bash
    adb connect <YOUR_TV_IP>:5555
-   adb install -r app/build/outputs/release/app-release.apk
+   adb install -r app/build/outputs/apk/release/app-release.apk
    # or for debug:
    adb install -r app/build/outputs/apk/debug/app-debug.apk
    ```
