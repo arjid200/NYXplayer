@@ -104,11 +104,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
@@ -335,6 +337,8 @@ fun PlayerScreen(
     var isLocked by remember { mutableStateOf(false) }
     var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var sleepTimerMinutes by remember { mutableIntStateOf(0) }
+    var showStreamInfoOverlay by remember { mutableStateOf(false) }
     var activeTracksTab by remember { mutableStateOf<TracksSheetTab?>(null) }
     val showTracksSheet = activeTracksTab != null
 
@@ -1435,6 +1439,15 @@ fun PlayerScreen(
         exoPlayer.setPlaybackSpeed(if (isHold2xActive) 2.0f else playbackSpeed)
     }
 
+    LaunchedEffect(sleepTimerMinutes) {
+        if (sleepTimerMinutes > 0) {
+            kotlinx.coroutines.delay(sleepTimerMinutes * 60_000L)
+            exoPlayer.pause()
+            sleepTimerMinutes = 0
+            aspectToastText = "Sleep timer paused playback"
+        }
+    }
+
     LaunchedEffect(exoPlayer, isScrubbing, item.itemKey, isControlsVisible, activeSubtitleSelection) {
         var lastSaveMs = 0L
         val needsPositionState = isControlsVisible || activeSubtitleSelection is ActiveSubtitleSelection.Online
@@ -1657,6 +1670,23 @@ fun PlayerScreen(
                             exoPlayer.play()
                         }
                         true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        exoPlayer.play()
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PAUSE,
+                    android.view.KeyEvent.KEYCODE_MEDIA_STOP -> {
+                        exoPlayer.pause()
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                        onNextEpisode?.invoke()
+                        onNextEpisode != null
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                        onPreviousEpisode?.invoke()
+                        onPreviousEpisode != null
                     }
                     android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         triggerSeekDelta(-10_000L, -1)
@@ -2840,6 +2870,73 @@ fun PlayerScreen(
                             )
                         }
 
+                        var sleepFocused by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (sleepFocused) Color(0x44FFFFFF) else Color.Transparent)
+                                .border(
+                                    width = if (sleepFocused) 2.dp else 0.dp,
+                                    color = if (sleepFocused) Color.White else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .onFocusChanged { sleepFocused = it.isFocused }
+                                .clickable {
+                                    sleepTimerMinutes = when (sleepTimerMinutes) {
+                                        0 -> 15
+                                        15 -> 30
+                                        30 -> 60
+                                        else -> 0
+                                    }
+                                    aspectToastText = if (sleepTimerMinutes == 0) {
+                                        "Sleep timer off"
+                                    } else {
+                                        "Sleep timer: ${sleepTimerMinutes}m"
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bedtime,
+                                contentDescription = "Sleep Timer",
+                                tint = if (sleepTimerMinutes > 0) Color(0xFF7CE8FF) else AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            if (sleepTimerMinutes > 0) {
+                                Text(
+                                    text = "${sleepTimerMinutes}m",
+                                    color = Color(0xFF7CE8FF),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        var infoFocused by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (infoFocused) Color(0x44FFFFFF) else Color.Transparent)
+                                .border(
+                                    width = if (infoFocused) 2.dp else 0.dp,
+                                    color = if (infoFocused) Color.White else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .onFocusChanged { infoFocused = it.isFocused }
+                                .clickable { showStreamInfoOverlay = !showStreamInfoOverlay }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = "Stream Info",
+                                tint = if (showStreamInfoOverlay) Color(0xFF7CE8FF) else AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
                         if (!isTv) {
                             Row(
                                 modifier = Modifier
@@ -2886,6 +2983,43 @@ fun PlayerScreen(
                 exit = fadeOut(tween(220))
             ) {
                 hudContent()
+            }
+        }
+
+        if (showStreamInfoOverlay) {
+            val vFmt = currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+                ?.let { if (it.length > 0) it.getTrackFormat(0) else null }
+            val aFmt = currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO }
+                ?.let { if (it.length > 0) it.getTrackFormat(0) else null }
+            val infoLines = buildList {
+                if (vFmt != null) {
+                    val fps = if (vFmt.frameRate > 0f) " @ ${vFmt.frameRate.toInt()}fps" else ""
+                    add("Video: ${vFmt.width}x${vFmt.height}$fps (${vFmt.sampleMimeType ?: "unknown"})")
+                }
+                if (aFmt != null) {
+                    add("Audio: ${aFmt.channelCount}ch ${aFmt.sampleRate}Hz (${aFmt.sampleMimeType ?: "unknown"})")
+                }
+                add("Decoder: ${if (isSoftwareVideoDecoder) "Software (FFmpeg)" else "Hardware (MediaCodec)"}")
+                add("Speed: ${playbackSpeed}x  •  Aspect: ${aspectMode.shortLabel}")
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 24.dp, end = 28.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xCC14151A))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                infoLines.forEach { line ->
+                    Text(
+                        text = line,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,13 +57,19 @@ import com.nyxplayer.app.BuildConfig
 import com.nyxplayer.app.NyxApplication
 import com.nyxplayer.app.data.SubtitleAppearancePrefs
 import com.nyxplayer.app.data.SubtitleBgStyle
+import com.nyxplayer.app.data.SubtitlePriority
 import com.nyxplayer.app.data.UserCredentials
 import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.ui.formatFileSize
 import com.nyxplayer.app.ui.theme.AppleTvColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 @Composable
 fun TvSettingsScreen(
@@ -98,6 +105,15 @@ fun TvSettingsScreen(
             }
         )
     }
+    var artworkCacheBytes by remember {
+        mutableStateOf(
+            File(context.cacheDir, "artwork_cache").let { dir ->
+                if (dir.exists()) dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
+            }
+        )
+    }
+    var updateStatus by remember { mutableStateOf("Current v${BuildConfig.VERSION_NAME}") }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     val internalFocusRequester = remember { FocusRequester() }
     val firstFocusRequester = externalFirstFocusRequester ?: internalFocusRequester
@@ -148,7 +164,7 @@ fun TvSettingsScreen(
         ) {
             item {
                 val statusText = when (connectionState) {
-                    is ConnectionState.Connected -> "Connected • API ID ${credentials.apiId}"
+                    is ConnectionState.Connected -> "Connected • API ID ${credentials.apiId} • Dedicated bot token recommended per TV"
                     is ConnectionState.Connecting -> "Connecting to Telegram..."
                     is ConnectionState.Error -> "Error: ${connectionState.message}"
                     else -> "Disconnected"
@@ -178,9 +194,40 @@ fun TvSettingsScreen(
             }
 
             item {
+                val previewBg = when (subtitlePrefs.bgStyle) {
+                    SubtitleBgStyle.TRANSPARENT -> Color.Transparent
+                    SubtitleBgStyle.SOLID_DARK -> Color.Black.copy(alpha = subtitlePrefs.bgAlpha.coerceAtLeast(0.75f))
+                    SubtitleBgStyle.FROSTED_GLASS -> Color(0xFF1E222D).copy(alpha = subtitlePrefs.bgAlpha)
+                    SubtitleBgStyle.LIQUID_GLASS -> Color(0xFF283044).copy(alpha = subtitlePrefs.bgAlpha)
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF101218))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                        .padding(vertical = 14.dp, horizontal = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Sample Subtitle Preview • NyxPlayer",
+                        color = Color(subtitlePrefs.textColor.toInt()),
+                        fontSize = subtitlePrefs.fontSizeSp.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(previewBg)
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            item {
                 val nextSize = when {
-                    subtitlePrefs.fontSizeSp < 20f -> 22f
-                    subtitlePrefs.fontSizeSp < 24f -> 26f
+                    subtitlePrefs.fontSizeSp < 20f -> 20f
+                    subtitlePrefs.fontSizeSp < 22f -> 22f
+                    subtitlePrefs.fontSizeSp < 26f -> 26f
+                    subtitlePrefs.fontSizeSp < 30f -> 30f
                     else -> 18f
                 }
                 TvSettingsRow(
@@ -197,19 +244,144 @@ fun TvSettingsScreen(
             }
 
             item {
+                val colorOptions = listOf(
+                    0xFFFFFFFFL to "White",
+                    0xFFFFE066L to "Yellow",
+                    0xFF7CE8FFL to "Cyan",
+                    0xFF98FB98L to "Green"
+                )
+                val currentIdx = colorOptions.indexOfFirst { it.first == subtitlePrefs.textColor }.coerceAtLeast(0)
+                val nextColor = colorOptions[(currentIdx + 1) % colorOptions.size]
+                TvSettingsRow(
+                    icon = Icons.Rounded.Subtitles,
+                    title = "Subtitle Text Color",
+                    subtitle = "Cycle between White, Yellow, Cyan, and Green",
+                    actionLabel = colorOptions[currentIdx].second,
+                    onClick = {
+                        coroutineScope.launch {
+                            credentialsRepository?.setSubtitleTextColor(nextColor.first)
+                        }
+                    }
+                )
+            }
+
+            item {
                 val nextBg = when (subtitlePrefs.bgStyle) {
-                    SubtitleBgStyle.FROSTED_GLASS -> SubtitleBgStyle.SOLID_DARK
+                    SubtitleBgStyle.FROSTED_GLASS -> SubtitleBgStyle.LIQUID_GLASS
+                    SubtitleBgStyle.LIQUID_GLASS -> SubtitleBgStyle.SOLID_DARK
                     SubtitleBgStyle.SOLID_DARK -> SubtitleBgStyle.TRANSPARENT
-                    else -> SubtitleBgStyle.FROSTED_GLASS
+                    SubtitleBgStyle.TRANSPARENT -> SubtitleBgStyle.FROSTED_GLASS
                 }
                 TvSettingsRow(
                     icon = Icons.Rounded.Subtitles,
                     title = "Subtitle Background Style",
-                    subtitle = "Cycle between Frosted Glass, Solid Dark, and Transparent",
+                    subtitle = "Cycle Frosted Glass, Liquid Glass, Solid Dark, Transparent",
                     actionLabel = subtitlePrefs.bgStyle.name.replace('_', ' '),
                     onClick = {
                         coroutineScope.launch {
                             credentialsRepository?.setSubtitleBgStyle(nextBg)
+                        }
+                    }
+                )
+            }
+
+            item {
+                val alphaSteps = listOf(0f to "0%", 0.35f to "35%", 0.58f to "58%", 0.80f to "80%")
+                val currentIdx = alphaSteps.indices.minByOrNull { kotlin.math.abs(alphaSteps[it].first - subtitlePrefs.bgAlpha) } ?: 2
+                val nextAlpha = alphaSteps[(currentIdx + 1) % alphaSteps.size]
+                TvSettingsRow(
+                    icon = Icons.Rounded.Subtitles,
+                    title = "Subtitle Background Opacity",
+                    subtitle = "Adjust subtitle box transparency",
+                    actionLabel = alphaSteps[currentIdx].second,
+                    onClick = {
+                        coroutineScope.launch {
+                            credentialsRepository?.setSubtitleBgAlpha(nextAlpha.first)
+                        }
+                    }
+                )
+            }
+
+            item {
+                val padSteps = listOf(24f, 36f, 48f, 64f)
+                val currentIdx = padSteps.indices.minByOrNull { kotlin.math.abs(padSteps[it] - subtitlePrefs.bottomPaddingDp) } ?: 1
+                val nextPad = padSteps[(currentIdx + 1) % padSteps.size]
+                TvSettingsRow(
+                    icon = Icons.Rounded.Subtitles,
+                    title = "Subtitle Bottom Padding",
+                    subtitle = "Distance from the bottom of the TV screen",
+                    actionLabel = "${padSteps[currentIdx].toInt()} dp",
+                    onClick = {
+                        coroutineScope.launch {
+                            credentialsRepository?.setSubtitleBottomPaddingDp(nextPad)
+                        }
+                    }
+                )
+            }
+
+            item {
+                TvSettingsRow(
+                    icon = Icons.Rounded.Subtitles,
+                    title = "Auto-Select Embedded Subtitles",
+                    subtitle = "Automatically enable matching embedded track on start",
+                    actionLabel = if (subtitlePrefs.autoSelectEmbeddedSubtitles) "ON" else "OFF",
+                    onClick = {
+                        coroutineScope.launch {
+                            credentialsRepository?.setAutoSelectEmbeddedSubtitles(!subtitlePrefs.autoSelectEmbeddedSubtitles)
+                        }
+                    }
+                )
+            }
+
+            item {
+                TvSettingsRow(
+                    icon = Icons.Rounded.Subtitles,
+                    title = "Auto-Download Online Subtitles",
+                    subtitle = "Fetch subtitles automatically when none are embedded",
+                    actionLabel = if (subtitlePrefs.autoDownloadOnlineSubtitles) "ON" else "OFF",
+                    onClick = {
+                        coroutineScope.launch {
+                            credentialsRepository?.setAutoDownloadOnlineSubtitles(!subtitlePrefs.autoDownloadOnlineSubtitles)
+                        }
+                    }
+                )
+            }
+
+            item {
+                val nextPriority = if (subtitlePrefs.subtitleSourcePriority == SubtitlePriority.EMBEDDED_FIRST) {
+                    SubtitlePriority.ONLINE_FIRST
+                } else {
+                    SubtitlePriority.EMBEDDED_FIRST
+                }
+                TvSettingsRow(
+                    icon = Icons.Rounded.Subtitles,
+                    title = "Subtitle Source Priority",
+                    subtitle = "Choose Embedded First or Online First",
+                    actionLabel = if (subtitlePrefs.subtitleSourcePriority == SubtitlePriority.EMBEDDED_FIRST) {
+                        "Embedded"
+                    } else {
+                        "Online"
+                    },
+                    onClick = {
+                        coroutineScope.launch {
+                            credentialsRepository?.setSubtitleSourcePriority(nextPriority)
+                        }
+                    }
+                )
+            }
+
+            item {
+                val langs = listOf("en", "hi", "es", "fr", "de", "ja", "ko")
+                val idx = langs.indexOf(subtitlePrefs.preferredSubtitleLanguage.lowercase()).coerceAtLeast(0)
+                val nextLang = langs[(idx + 1) % langs.size]
+                TvSettingsRow(
+                    icon = Icons.Rounded.Subtitles,
+                    title = "Preferred Subtitle Language",
+                    subtitle = "Used for auto-selecting embedded & online subtitles",
+                    actionLabel = langs[idx].uppercase(),
+                    onClick = {
+                        coroutineScope.launch {
+                            credentialsRepository?.setPreferredSubtitleLanguage(nextLang)
                         }
                     }
                 )
@@ -255,6 +427,64 @@ fun TvSettingsScreen(
                         }
                         cacheBytes = 0L
                         Toast.makeText(context, "Stream cache cleared", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+
+            item {
+                TvSettingsRow(
+                    icon = Icons.Rounded.CleaningServices,
+                    title = "Clear Artwork Cache",
+                    subtitle = "Currently using ${formatFileSize(artworkCacheBytes)}",
+                    actionLabel = "Clear",
+                    onClick = {
+                        val dir = File(context.cacheDir, "artwork_cache")
+                        if (dir.exists()) {
+                            dir.listFiles()?.forEach { it.deleteRecursively() }
+                        }
+                        artworkCacheBytes = 0L
+                        Toast.makeText(context, "Artwork cache cleared", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+
+            item {
+                TvSettingsRow(
+                    icon = Icons.Rounded.SystemUpdate,
+                    title = "Check for Updates",
+                    subtitle = updateStatus,
+                    actionLabel = if (isCheckingUpdate) "Checking..." else "Check",
+                    onClick = {
+                        if (!isCheckingUpdate) {
+                            isCheckingUpdate = true
+                            coroutineScope.launch {
+                                val msg = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val conn = (URL("https://api.github.com/repos/arjid200/NYXplayer/releases/latest")
+                                            .openConnection() as HttpURLConnection).apply {
+                                            connectTimeout = 5_000
+                                            readTimeout = 5_000
+                                            setRequestProperty("Accept", "application/vnd.github+json")
+                                        }
+                                        val code = conn.responseCode
+                                        if (code == 200) {
+                                            val body = conn.inputStream.bufferedReader().use { it.readText() }
+                                            val tag = JSONObject(body).optString("tag_name").removePrefix("v").trim()
+                                            if (tag.isBlank() || tag == BuildConfig.VERSION_NAME) {
+                                                "Up to date (v${BuildConfig.VERSION_NAME})"
+                                            } else {
+                                                "Update available: v$tag (current v${BuildConfig.VERSION_NAME})"
+                                            }
+                                        } else {
+                                            "No published releases yet (v${BuildConfig.VERSION_NAME})"
+                                        }
+                                    }.getOrElse { "Update check failed: ${it.localizedMessage ?: "network error"}" }
+                                }
+                                updateStatus = msg
+                                isCheckingUpdate = false
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
                 )
             }

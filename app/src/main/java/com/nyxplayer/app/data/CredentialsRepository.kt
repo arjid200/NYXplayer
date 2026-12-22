@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
@@ -348,6 +349,35 @@ class CredentialsRepository(context: Context) {
         }
     }
 
+    val favoriteKeysFlow: Flow<Set<String>> = appContext.credentialsDataStore.data
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { prefs -> prefs[KEY_FAVORITE_KEYS] ?: emptySet() }
+
+    suspend fun toggleFavorite(key: String) {
+        appContext.credentialsDataStore.edit { prefs ->
+            val current = prefs[KEY_FAVORITE_KEYS] ?: emptySet()
+            prefs[KEY_FAVORITE_KEYS] = if (key in current) current - key else current + key
+        }
+    }
+
+    val watchedKeysFlow: Flow<Set<String>> = appContext.credentialsDataStore.data
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { prefs -> prefs[KEY_WATCHED_KEYS] ?: emptySet() }
+
+    suspend fun toggleWatched(key: String) {
+        appContext.credentialsDataStore.edit { prefs ->
+            val current = prefs[KEY_WATCHED_KEYS] ?: emptySet()
+            prefs[KEY_WATCHED_KEYS] = if (key in current) current - key else current + key
+        }
+    }
+
+    suspend fun setWatched(key: String, watched: Boolean) {
+        appContext.credentialsDataStore.edit { prefs ->
+            val current = prefs[KEY_WATCHED_KEYS] ?: emptySet()
+            prefs[KEY_WATCHED_KEYS] = if (watched) current + key else current - key
+        }
+    }
+
     suspend fun saveCredentials(credentials: UserCredentials) {
         val encoded = withContext(Dispatchers.IO) {
             val plaintext = serializeCredentials(credentials).toByteArray(Charsets.UTF_8)
@@ -418,6 +448,8 @@ class CredentialsRepository(context: Context) {
         private val KEY_AUTO_SYNC_SUBTITLES = booleanPreferencesKey("auto_sync_subtitles")
         private val KEY_SUBTITLE_SOURCE_PRIORITY = stringPreferencesKey("subtitle_source_priority")
         private val KEY_PREFERRED_SUBTITLE_LANG = stringPreferencesKey("preferred_subtitle_language")
+        private val KEY_FAVORITE_KEYS = stringSetPreferencesKey("favorite_keys")
+        private val KEY_WATCHED_KEYS = stringSetPreferencesKey("watched_keys")
 
         internal fun serializeCredentials(credentials: UserCredentials): String {
             val props = Properties().apply {

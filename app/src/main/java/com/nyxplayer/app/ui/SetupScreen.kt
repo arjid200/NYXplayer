@@ -83,6 +83,7 @@ import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.ui.theme.AppleTvColors
 import com.nyxplayer.app.ui.theme.NyxTextStyles
 import com.nyxplayer.app.ui.theme.frostedGlass
+import com.nyxplayer.app.util.DeviceProfile
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 
@@ -231,6 +232,22 @@ fun SetupScreen(
                         contentDescription = "Share App",
                         tint = AppleTvColors.TextPrimary,
                         modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (DeviceProfile.isTelevision(context)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF1A1D26),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "TV Tip: You can type into any focused field from your PC using: adb shell input text \"VALUE\" (or bake keys into secrets.properties at build time).",
+                        color = AppleTvColors.TextSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                     )
                 }
             }

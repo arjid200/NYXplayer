@@ -28,10 +28,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -86,6 +90,10 @@ fun TvDetailScreen(
     onPauseDownload: (String) -> Unit,
     onRemoveCatalogItems: (List<ForwardedMediaItem>, Boolean) -> Unit,
     onPlayMedia: (ForwardedMediaItem) -> Unit,
+    isFavorite: Boolean = false,
+    isWatched: Boolean = false,
+    onToggleFavorite: () -> Unit = {},
+    onToggleWatched: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -266,6 +274,16 @@ fun TvDetailScreen(
                             focusRequester = playFocusRequester
                         )
                     }
+                    TvFrostedPillButton(
+                        label = if (isFavorite) "Saved" else "Watchlist",
+                        icon = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                        onClick = onToggleFavorite
+                    )
+                    TvFrostedPillButton(
+                        label = if (isWatched) "Watched" else "Unwatched",
+                        icon = if (isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        onClick = onToggleWatched
+                    )
                 }
 
                 if (!confirmRemove) {

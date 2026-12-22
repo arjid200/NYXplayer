@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -67,6 +68,9 @@ fun TvWatchNowScreen(
     onPlayMedia: (ForwardedMediaItem) -> Unit,
     primaryFocusRequester: FocusRequester,
     upTabFocusRequester: FocusRequester,
+    favoriteKeys: Set<String> = emptySet(),
+    watchedKeys: Set<String> = emptySet(),
+    onReconnectTelegram: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
@@ -88,6 +92,17 @@ fun TvWatchNowScreen(
         groupedLibrary.allEntries
             .sortedByDescending { it.sortTimestamp }
             .take(18)
+    }
+
+    val favoriteEntries = remember(groupedLibrary, favoriteKeys) {
+        if (favoriteKeys.isEmpty()) emptyList()
+        else groupedLibrary.allEntries.filter { entry ->
+            val key = when (entry) {
+                is MovieEntry -> "m_${entry.item.itemKey}"
+                is SeriesFolder -> "s_${entry.seriesTitle}"
+            }
+            key in favoriteKeys
+        }
     }
 
     LazyColumn(
@@ -120,6 +135,9 @@ fun TvWatchNowScreen(
             item(key = "tv_empty_hero") {
                 TvEmptyHeroBanner(
                     connectionState = connectionState,
+                    onReconnectTelegram = onReconnectTelegram,
+                    reconnectFocusRequester = primaryFocusRequester,
+                    upTabFocusRequester = upTabFocusRequester,
                     modifier = Modifier.padding(horizontal = TvMetrics.SafeHorizontal)
                 )
             }
@@ -156,11 +174,23 @@ fun TvWatchNowScreen(
             }
         }
 
+        if (favoriteEntries.isNotEmpty()) {
+            item(key = "tv_shelf_favorites") {
+                TvEntryPosterShelf(
+                    title = "Watchlist",
+                    entries = favoriteEntries,
+                    watchedKeys = watchedKeys,
+                    onEntryClick = onOpenDetails
+                )
+            }
+        }
+
         if (recentlyAdded.isNotEmpty()) {
             item(key = "tv_shelf_recent") {
                 TvEntryPosterShelf(
                     title = "Recently Added",
                     entries = recentlyAdded,
+                    watchedKeys = watchedKeys,
                     onEntryClick = onOpenDetails
                 )
             }
@@ -171,6 +201,7 @@ fun TvWatchNowScreen(
                 TvEntryPosterShelf(
                     title = "Movies",
                     entries = groupedLibrary.movies.take(20),
+                    watchedKeys = watchedKeys,
                     onEntryClick = onOpenDetails
                 )
             }
@@ -181,6 +212,7 @@ fun TvWatchNowScreen(
                 TvEntryPosterShelf(
                     title = "TV Shows",
                     entries = groupedLibrary.seriesFolders.take(20),
+                    watchedKeys = watchedKeys,
                     onEntryClick = onOpenDetails
                 )
             }
@@ -342,6 +374,9 @@ private fun TvHeroShowcase(
 @Composable
 private fun TvEmptyHeroBanner(
     connectionState: ConnectionState,
+    onReconnectTelegram: () -> Unit,
+    reconnectFocusRequester: FocusRequester,
+    upTabFocusRequester: FocusRequester,
     modifier: Modifier = Modifier
 ) {
     val statusText = when (connectionState) {
@@ -360,7 +395,7 @@ private fun TvEmptyHeroBanner(
             .padding(24.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 text = "NyxPlayer",
                 color = Color.White,
@@ -372,6 +407,16 @@ private fun TvEmptyHeroBanner(
                 color = AppleTvColors.TextSecondary,
                 fontSize = 14.sp
             )
+            if (connectionState !is ConnectionState.Connected) {
+                TvFrostedPillButton(
+                    label = "Reconnect Telegram",
+                    icon = Icons.Rounded.Refresh,
+                    isPrimary = true,
+                    onClick = onReconnectTelegram,
+                    focusRequester = reconnectFocusRequester,
+                    modifier = Modifier.focusProperties { up = upTabFocusRequester }
+                )
+            }
         }
     }
 }
@@ -380,6 +425,7 @@ private fun TvEmptyHeroBanner(
 private fun TvEntryPosterShelf(
     title: String,
     entries: List<MediaLibraryEntry>,
+    watchedKeys: Set<String> = emptySet(),
     onEntryClick: (MediaLibraryEntry) -> Unit
 ) {
     TvPosterShelf(
@@ -410,9 +456,14 @@ private fun TvEntryPosterShelf(
             }
         },
         badgeSelector = { entry ->
+            val key = when (entry) {
+                is MovieEntry -> "m_${entry.item.itemKey}"
+                is SeriesFolder -> "s_${entry.seriesTitle}"
+            }
+            val watchedPrefix = if (key in watchedKeys) "✓ " else ""
             when (entry) {
-                is SeriesFolder -> "${entry.seasons.size}S"
-                is MovieEntry -> null
+                is SeriesFolder -> "$watchedPrefix${entry.seasons.size}S"
+                is MovieEntry -> if (key in watchedKeys) "✓" else null
             }
         },
         progressSelector = { null },

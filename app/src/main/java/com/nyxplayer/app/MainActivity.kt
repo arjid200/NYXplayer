@@ -72,6 +72,7 @@ import com.nyxplayer.app.storage.LocalMediaFile
 import com.nyxplayer.app.tdlib.AuthPromptState
 import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
+import com.nyxplayer.app.tv.TvWatchNextManager
 import com.nyxplayer.app.ui.DeleteFileDialog
 import com.nyxplayer.app.ui.DuplicateDownloadDialog
 import com.nyxplayer.app.ui.MainNavigation
@@ -120,7 +121,12 @@ class MainActivity : ComponentActivity() {
 
                 var isShowingSettings by rememberSaveable { mutableStateOf(false) }
                 var isEditingSettings by rememberSaveable { mutableStateOf(false) }
-                var activePlayerItemKey by rememberSaveable { mutableStateOf<String?>(null) }
+                var activePlayerItemKey by rememberSaveable {
+                    mutableStateOf<String?>(
+                        intent?.data?.takeIf { it.scheme == "nyxplayer" && it.host == "play" }
+                            ?.getQueryParameter("key")
+                    )
+                }
                 var activeLocalFileUri by rememberSaveable { mutableStateOf<String?>(null) }
 
                 var pendingDuplicateItem by remember { mutableStateOf<ForwardedMediaItem?>(null) }
@@ -224,6 +230,19 @@ class MainActivity : ComponentActivity() {
                         onDispose {
                             lifecycleOwner.lifecycle.removeObserver(observer)
                         }
+                    }
+                }
+
+                LaunchedEffect(mediaItems, isTvDevice) {
+                    if (isTvDevice) {
+                        val progressMap = app.playbackPositionStore.progressMap.value
+                        TvWatchNextManager.syncWatchNext(this@MainActivity, mediaItems, progressMap)
+                    }
+                }
+                val watchNextProgress by app.playbackPositionStore.progressMap.collectAsStateWithLifecycle()
+                LaunchedEffect(watchNextProgress, isTvDevice) {
+                    if (isTvDevice && mediaItems.isNotEmpty()) {
+                        TvWatchNextManager.syncWatchNext(this@MainActivity, mediaItems, watchNextProgress)
                     }
                 }
 
@@ -523,6 +542,18 @@ class MainActivity : ComponentActivity() {
                                     onOpenSettings = { isShowingSettings = true },
                                     onEditKeys = { isEditingSettings = true },
                                     onRefreshAllMetadata = { app.tdlibManager.refreshAllMetadata() },
+                                    onReconnectTelegram = {
+                                        loadedCredentials?.let { creds ->
+                                            scope.launch(Dispatchers.IO) {
+                                                app.tdlibManager.ensureStarted(creds)
+                                            }
+                                        }
+                                    },
+                                    onRescanLocalLibrary = {
+                                        scope.launch(Dispatchers.IO) {
+                                            app.localLibraryManager.scanLibrary()
+                                        }
+                                    },
                                     onResetDatabase = {
                                         scope.launch {
                                             app.resetCredentials()
