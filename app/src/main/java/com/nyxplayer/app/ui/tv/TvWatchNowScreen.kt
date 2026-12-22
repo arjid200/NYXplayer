@@ -71,6 +71,9 @@ fun TvWatchNowScreen(
     favoriteKeys: Set<String> = emptySet(),
     watchedKeys: Set<String> = emptySet(),
     onReconnectTelegram: () -> Unit = {},
+    onEntryContextMenu: (MediaLibraryEntry) -> Unit = {},
+    focusMemoryKey: String? = null,
+    focusMemoryRequester: FocusRequester? = null,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
@@ -103,6 +106,16 @@ fun TvWatchNowScreen(
             }
             key in favoriteKeys
         }
+    }
+
+    val unwatchedEntries = remember(groupedLibrary, watchedKeys) {
+        groupedLibrary.allEntries.filter { entry ->
+            val k = when (entry) {
+                is MovieEntry -> "m_${entry.item.itemKey}"
+                is SeriesFolder -> "s_${entry.seriesTitle}"
+            }
+            k !in watchedKeys
+        }.take(20)
     }
 
     LazyColumn(
@@ -180,7 +193,10 @@ fun TvWatchNowScreen(
                     title = "Watchlist",
                     entries = favoriteEntries,
                     watchedKeys = watchedKeys,
-                    onEntryClick = onOpenDetails
+                    focusMemoryKey = focusMemoryKey,
+                    focusMemoryRequester = focusMemoryRequester,
+                    onEntryClick = onOpenDetails,
+                    onEntryContextMenu = onEntryContextMenu
                 )
             }
         }
@@ -191,7 +207,24 @@ fun TvWatchNowScreen(
                     title = "Recently Added",
                     entries = recentlyAdded,
                     watchedKeys = watchedKeys,
-                    onEntryClick = onOpenDetails
+                    focusMemoryKey = focusMemoryKey,
+                    focusMemoryRequester = focusMemoryRequester,
+                    onEntryClick = onOpenDetails,
+                    onEntryContextMenu = onEntryContextMenu
+                )
+            }
+        }
+
+        if (unwatchedEntries.isNotEmpty()) {
+            item(key = "tv_shelf_unwatched") {
+                TvEntryPosterShelf(
+                    title = "Unwatched",
+                    entries = unwatchedEntries,
+                    watchedKeys = watchedKeys,
+                    focusMemoryKey = focusMemoryKey,
+                    focusMemoryRequester = focusMemoryRequester,
+                    onEntryClick = onOpenDetails,
+                    onEntryContextMenu = onEntryContextMenu
                 )
             }
         }
@@ -202,7 +235,10 @@ fun TvWatchNowScreen(
                     title = "Movies",
                     entries = groupedLibrary.movies.take(20),
                     watchedKeys = watchedKeys,
-                    onEntryClick = onOpenDetails
+                    focusMemoryKey = focusMemoryKey,
+                    focusMemoryRequester = focusMemoryRequester,
+                    onEntryClick = onOpenDetails,
+                    onEntryContextMenu = onEntryContextMenu
                 )
             }
         }
@@ -213,7 +249,10 @@ fun TvWatchNowScreen(
                     title = "TV Shows",
                     entries = groupedLibrary.seriesFolders.take(20),
                     watchedKeys = watchedKeys,
-                    onEntryClick = onOpenDetails
+                    focusMemoryKey = focusMemoryKey,
+                    focusMemoryRequester = focusMemoryRequester,
+                    onEntryClick = onOpenDetails,
+                    onEntryContextMenu = onEntryContextMenu
                 )
             }
         }
@@ -426,7 +465,10 @@ private fun TvEntryPosterShelf(
     title: String,
     entries: List<MediaLibraryEntry>,
     watchedKeys: Set<String> = emptySet(),
-    onEntryClick: (MediaLibraryEntry) -> Unit
+    focusMemoryKey: String? = null,
+    focusMemoryRequester: FocusRequester? = null,
+    onEntryClick: (MediaLibraryEntry) -> Unit,
+    onEntryContextMenu: ((MediaLibraryEntry) -> Unit)? = null
 ) {
     TvPosterShelf(
         title = title,
@@ -467,7 +509,15 @@ private fun TvEntryPosterShelf(
             }
         },
         progressSelector = { null },
-        onItemClick = onEntryClick
+        focusRequesterSelector = { entry ->
+            val key = when (entry) {
+                is MovieEntry -> "m_${entry.item.itemKey}"
+                is SeriesFolder -> "s_${entry.seriesTitle}"
+            }
+            if (focusMemoryKey != null && key == focusMemoryKey) focusMemoryRequester else null
+        },
+        onItemClick = onEntryClick,
+        onItemLongClickOrMenu = onEntryContextMenu
     )
 }
 
@@ -481,7 +531,9 @@ private fun <T> TvPosterShelf(
     posterSelector: (T) -> String?,
     badgeSelector: (T) -> String?,
     progressSelector: (T) -> Float?,
-    onItemClick: (T) -> Unit
+    focusRequesterSelector: ((T) -> FocusRequester?)? = null,
+    onItemClick: (T) -> Unit,
+    onItemLongClickOrMenu: ((T) -> Unit)? = null
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
@@ -502,7 +554,9 @@ private fun <T> TvPosterShelf(
                     subtitle = subtitleSelector(item),
                     badgeText = badgeSelector(item),
                     progressFraction = progressSelector(item),
+                    focusRequester = focusRequesterSelector?.invoke(item),
                     onClick = { onItemClick(item) },
+                    onLongClickOrMenu = onItemLongClickOrMenu?.let { handler -> { handler(item) } },
                     modifier = if (index == 0) {
                         Modifier.onPreviewKeyEvent { ev ->
                             ev.type == KeyEventType.KeyDown &&

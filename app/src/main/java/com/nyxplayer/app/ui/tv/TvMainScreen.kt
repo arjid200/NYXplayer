@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -81,7 +82,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nyxplayer.app.NyxApplication
 import com.nyxplayer.app.data.UserCredentials
+import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material3.LinearProgressIndicator
 import kotlinx.coroutines.delay
 import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.media.MediaLibraryEntry
@@ -198,19 +204,28 @@ fun TvMainScreen(
     val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val tvScope = rememberCoroutineScope()
     var wasInDetail by remember { mutableStateOf(false) }
+    var lastSelectedDetailKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val focusMemoryRequester = remember { FocusRequester() }
+    var contextMenuEntry by remember { mutableStateOf<MediaLibraryEntry?>(null) }
 
     LaunchedEffect(selectedEntry) {
         if (selectedEntry != null) {
             wasInDetail = true
+            lastSelectedDetailKey = entryKey(selectedEntry)
         } else if (wasInDetail) {
             wasInDetail = false
-            val target = if (currentTab == TvTab.HOME) {
-                heroPlayFocus
-            } else {
-                tabFocusRequesters[currentTab] ?: homeTabFocus
+            kotlinx.coroutines.delay(50)
+            val restored = if (lastSelectedDetailKey != null) {
+                runCatching { focusMemoryRequester.requestFocus() }.isSuccess
+            } else false
+            if (!restored) {
+                val target = if (currentTab == TvTab.HOME) {
+                    heroPlayFocus
+                } else {
+                    tabFocusRequesters[currentTab] ?: homeTabFocus
+                }
+                runCatching { target.requestFocus() }
             }
-            kotlinx.coroutines.delay(30)
-            runCatching { target.requestFocus() }
         }
     }
 
@@ -291,6 +306,9 @@ fun TvMainScreen(
                         favoriteKeys = favoriteKeys,
                         watchedKeys = watchedKeys,
                         onReconnectTelegram = onReconnectTelegram,
+                        onEntryContextMenu = { entry -> contextMenuEntry = entry },
+                        focusMemoryKey = lastSelectedDetailKey,
+                        focusMemoryRequester = focusMemoryRequester,
                         listState = homeListState
                     )
                 }
@@ -301,7 +319,10 @@ fun TvMainScreen(
                         favoriteKeys = favoriteKeys,
                         watchedKeys = watchedKeys,
                         firstItemFocusRequester = moviesFirstFocus,
-                        onEntryClick = { entry -> selectedDetailKey = entryKey(entry) }
+                        focusMemoryKey = lastSelectedDetailKey,
+                        focusMemoryRequester = focusMemoryRequester,
+                        onEntryClick = { entry -> selectedDetailKey = entryKey(entry) },
+                        onEntryContextMenu = { entry -> contextMenuEntry = entry }
                     )
                 }
                 TvTab.TV_SHOWS -> {
@@ -311,16 +332,22 @@ fun TvMainScreen(
                         favoriteKeys = favoriteKeys,
                         watchedKeys = watchedKeys,
                         firstItemFocusRequester = tvShowsFirstFocus,
-                        onEntryClick = { entry -> selectedDetailKey = entryKey(entry) }
+                        focusMemoryKey = lastSelectedDetailKey,
+                        focusMemoryRequester = focusMemoryRequester,
+                        onEntryClick = { entry -> selectedDetailKey = entryKey(entry) },
+                        onEntryContextMenu = { entry -> contextMenuEntry = entry }
                     )
                 }
                 TvTab.LIBRARY -> {
                     TvLibraryTab(
                         localFiles = localFiles,
                         mediaItems = mediaItems,
+                        downloads = downloads,
                         firstItemFocusRequester = libraryFirstFocus,
                         onPlayLocalFile = onPlayLocalFile,
                         onDeleteLocalFile = onDeleteLocalFile,
+                        onStartOrResumeDownload = onStartOrResumeDownload,
+                        onPauseDownload = onPauseDownload,
                         onRescanLocalLibrary = onRescanLocalLibrary
                     )
                 }
@@ -395,6 +422,102 @@ fun TvMainScreen(
                     .align(Alignment.TopCenter)
                     .padding(top = TvMetrics.SafeVertical, start = TvMetrics.SafeHorizontal, end = TvMetrics.SafeHorizontal)
             )
+
+            val menuTarget = contextMenuEntry
+            if (menuTarget != null) {
+                val mKey = entryKey(menuTarget)
+                val menuTitle = when (menuTarget) {
+                    is MovieEntry -> menuTarget.cleanTitle
+                    is SeriesFolder -> menuTarget.seriesTitle
+                }
+                val playTarget = when (menuTarget) {
+                    is MovieEntry -> menuTarget.item
+                    is SeriesFolder -> menuTarget.seasons.firstOrNull()?.episodes?.firstOrNull()?.item
+                }
+                val allMenuItems = when (menuTarget) {
+                    is MovieEntry -> listOf(menuTarget.item)
+                    is SeriesFolder -> menuTarget.seasons.flatMap { s -> s.episodes.map { it.item } }
+                }
+                val menuFocus = remember { FocusRequester() }
+                LaunchedEffect(menuTarget) {
+                    runCatching { menuFocus.requestFocus() }
+                }
+                BackHandler { contextMenuEntry = null }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xB3000000))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { contextMenuEntry = null },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth(0.46f)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF18191F))
+                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(18.dp))
+                            .padding(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = menuTitle,
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (playTarget != null) {
+                            TvFrostedPillButton(
+                                label = "Play",
+                                icon = Icons.Rounded.PlayArrow,
+                                isPrimary = true,
+                                focusRequester = menuFocus,
+                                onClick = {
+                                    contextMenuEntry = null
+                                    onPlayMedia(playTarget)
+                                }
+                            )
+                        }
+                        TvFrostedPillButton(
+                            label = if (mKey in favoriteKeys) "Remove from Watchlist" else "Add to Watchlist",
+                            icon = Icons.Rounded.Bookmark,
+                            onClick = {
+                                tvScope.launch { credentialsRepository?.toggleFavorite(mKey) }
+                                contextMenuEntry = null
+                            }
+                        )
+                        TvFrostedPillButton(
+                            label = if (mKey in watchedKeys) "Mark as Unwatched" else "Mark as Watched",
+                            icon = Icons.Rounded.CheckCircle,
+                            onClick = {
+                                tvScope.launch { credentialsRepository?.toggleWatched(mKey) }
+                                contextMenuEntry = null
+                            }
+                        )
+                        if (playTarget != null && playbackProgressMap.containsKey(PlaybackPositionStore.keyFor(playTarget))) {
+                            TvFrostedPillButton(
+                                label = "Remove from Continue Watching",
+                                onClick = {
+                                    playbackPositionStore?.clearProgress(playTarget)
+                                    contextMenuEntry = null
+                                }
+                            )
+                        }
+                        TvFrostedPillButton(
+                            label = "Remove from Catalog",
+                            icon = Icons.Rounded.DeleteOutline,
+                            onClick = {
+                                onRemoveCatalogItems(allMenuItems, false)
+                                contextMenuEntry = null
+                            }
+                        )
+                    }
+                }
+            }
         }
     }
     }
@@ -419,7 +542,10 @@ private fun TvPosterGridTab(
     favoriteKeys: Set<String>,
     watchedKeys: Set<String>,
     firstItemFocusRequester: FocusRequester,
-    onEntryClick: (MediaLibraryEntry) -> Unit
+    focusMemoryKey: String? = null,
+    focusMemoryRequester: FocusRequester? = null,
+    onEntryClick: (MediaLibraryEntry) -> Unit,
+    onEntryContextMenu: (MediaLibraryEntry) -> Unit = {}
 ) {
     var sortOrder by rememberSaveable { mutableStateOf(TvSortOrder.RECENT) }
     var filterMode by rememberSaveable { mutableStateOf(TvLibraryFilter.ALL) }
@@ -538,12 +664,18 @@ private fun TvPosterGridTab(
                     is SeriesFolder -> "$watchedPrefix${entry.seasons.size}S"
                     is MovieEntry -> if (k in watchedKeys) "✓" else null
                 }
+                val cardRequester = when {
+                    focusMemoryKey != null && k == focusMemoryKey && focusMemoryRequester != null -> focusMemoryRequester
+                    index == 0 -> firstItemFocusRequester
+                    else -> null
+                }
                 TvPosterCard(
                     title = label,
                     posterPath = poster,
                     badgeText = badge,
-                    focusRequester = if (index == 0) firstItemFocusRequester else null,
-                    onClick = { onEntryClick(entry) }
+                    focusRequester = cardRequester,
+                    onClick = { onEntryClick(entry) },
+                    onLongClickOrMenu = { onEntryContextMenu(entry) }
                 )
             }
         }
@@ -554,12 +686,25 @@ private fun TvPosterGridTab(
 private fun TvLibraryTab(
     localFiles: List<LocalMediaFile>,
     mediaItems: List<ForwardedMediaItem>,
+    downloads: Map<String, DownloadTaskState>,
     firstItemFocusRequester: FocusRequester,
     onPlayLocalFile: (LocalMediaFile) -> Unit,
     onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
+    onStartOrResumeDownload: (ForwardedMediaItem) -> Unit,
+    onPauseDownload: (String) -> Unit,
     onRescanLocalLibrary: () -> Unit
 ) {
     val context = LocalContext.current
+    val activeDownloads = remember(downloads, mediaItems) {
+        downloads.values.filter {
+            it.status is DownloadStatus.Downloading ||
+                it.status is DownloadStatus.Queued ||
+                it.status is DownloadStatus.Paused
+        }.mapNotNull { task ->
+            val item = mediaItems.firstOrNull { it.itemKey == task.itemKey }
+            if (item != null) task to item else null
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -575,14 +720,14 @@ private fun TvLibraryTab(
             TvFrostedPillButton(
                 label = "Rescan Local Files",
                 icon = Icons.Rounded.Refresh,
-                focusRequester = if (localFiles.isEmpty()) firstItemFocusRequester else null,
+                focusRequester = if (localFiles.isEmpty() && activeDownloads.isEmpty()) firstItemFocusRequester else null,
                 onClick = {
                     onRescanLocalLibrary()
                     Toast.makeText(context, "Scanning device storage...", Toast.LENGTH_SHORT).show()
                 }
             )
         }
-        if (localFiles.isEmpty()) {
+        if (localFiles.isEmpty() && activeDownloads.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
@@ -606,6 +751,52 @@ private fun TvLibraryTab(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (activeDownloads.isNotEmpty()) {
+                items(activeDownloads.size, key = { "dl_${activeDownloads[it].first.itemKey}" }) { idx ->
+                    val (task, item) = activeDownloads[idx]
+                    val isDownloading = task.status is DownloadStatus.Downloading
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF1A1D26))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = item.fileName,
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${(task.progress * 100).toInt()}% • ${formatFileSize(task.downloadedBytes)} / ${formatFileSize(task.totalBytes)}",
+                                color = AppleTvColors.TextSecondary,
+                                fontSize = 12.sp
+                            )
+                            LinearProgressIndicator(
+                                progress = { task.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(3.dp),
+                                color = Color.White,
+                                trackColor = Color.White.copy(alpha = 0.18f)
+                            )
+                        }
+                        TvFrostedPillButton(
+                            label = if (isDownloading) "Pause" else "Resume",
+                            icon = if (isDownloading) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            focusRequester = if (idx == 0) firstItemFocusRequester else null,
+                            onClick = {
+                                if (isDownloading) onPauseDownload(task.itemKey) else onStartOrResumeDownload(item)
+                            }
+                        )
+                    }
+                }
+            }
         items(localFiles.size, key = { localFiles[it].mediaStoreUri.toString() }) { index ->
             val local = localFiles[index]
             val linked = remember(local, mediaItems) {

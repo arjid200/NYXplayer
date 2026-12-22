@@ -92,6 +92,15 @@ class PlaybackPositionStore(
         persistAsync(updated)
     }
 
+    fun clearProgress(item: ForwardedMediaItem) {
+        val key = keyFor(item)
+        val updated = _progressMap.value - key - item.itemKey
+        if (updated.size != _progressMap.value.size) {
+            _progressMap.value = updated
+            persistAsync(updated)
+        }
+    }
+
     fun getSubtitleTiming(item: ForwardedMediaItem): SubtitleTimingMemory {
         val key = subtitleTimingKeyFor(item)
         return _subtitleTimingMap.value[key] ?: SubtitleTimingMemory()

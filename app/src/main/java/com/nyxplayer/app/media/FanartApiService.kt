@@ -15,7 +15,16 @@ import org.json.JSONObject
 import java.net.InetAddress
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+data class TmdbDetailInfo(
+    val overview: String = "",
+    val rating: Double = 0.0,
+    val runtimeMinutes: Int = 0,
+    val genres: List<String> = emptyList(),
+    val releaseYear: String = ""
+)
 
 data class EnrichedArtwork(
     val posterUrl: String? = null,
@@ -211,6 +220,47 @@ class FanartApiService(
         val json = getJson(url) ?: return null
         val path = json.optString("poster_path").takeIf { it.isNotBlank() && it != "null" } ?: return null
         return "https://image.tmdb.org/t/p/w500$path"
+    }
+
+    private val detailInfoCache = ConcurrentHashMap<String, TmdbDetailInfo>()
+
+    fun fetchTmdbDetailInfo(
+        tmdbId: Int,
+        isSeries: Boolean,
+        tmdbApiKey: String = NativeSecretsProvider.getTmdbApiKey()
+    ): TmdbDetailInfo? {
+        if (tmdbApiKey.isBlank() || tmdbId <= 0) return null
+        val cacheKey = "${if (isSeries) "tv" else "movie"}_$tmdbId"
+        detailInfoCache[cacheKey]?.let { return it }
+        val type = if (isSeries) "tv" else "movie"
+        val json = getJson("https://api.themoviedb.org/3/$type/$tmdbId?api_key=$tmdbApiKey") ?: return null
+        val overview = json.optString("overview").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        val rating = json.optDouble("vote_average", 0.0).takeIf { !it.isNaN() && it > 0.0 } ?: 0.0
+        val runtime = if (isSeries) {
+            json.optJSONArray("episode_run_time")?.optInt(0, 0) ?: 0
+        } else {
+            json.optInt("runtime", 0)
+        }
+        val dateStr = if (isSeries) json.optString("first_air_date") else json.optString("release_date")
+        val year = dateStr.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
+        val genresArr = json.optJSONArray("genres")
+        val genres = buildList {
+            if (genresArr != null) {
+                for (i in 0 until genresArr.length()) {
+                    val name = genresArr.optJSONObject(i)?.optString("name").orEmpty().trim()
+                    if (name.isNotBlank()) add(name)
+                }
+            }
+        }
+        val info = TmdbDetailInfo(
+            overview = overview,
+            rating = rating,
+            runtimeMinutes = runtime,
+            genres = genres,
+            releaseYear = year
+        )
+        detailInfoCache[cacheKey] = info
+        return info
     }
 
     fun fetchEpisodeStill(

@@ -10,6 +10,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -276,6 +277,7 @@ fun TvFrostedPillButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvPosterCard(
     title: String,
@@ -284,6 +286,7 @@ fun TvPosterCard(
     badgeText: String? = null,
     progressFraction: Float? = null,
     onClick: () -> Unit,
+    onLongClickOrMenu: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null
 ) {
@@ -320,10 +323,27 @@ fun TvPosterCard(
             .onFocusChanged { state ->
                 isFocused = state.isFocused
             }
-            .clickable(
+            .then(
+                if (onLongClickOrMenu != null) {
+                    Modifier.onKeyEvent { ev ->
+                        if (ev.type == KeyEventType.KeyUp &&
+                            ev.key.nativeKeyCode == android.view.KeyEvent.KEYCODE_MENU
+                        ) {
+                            onLongClickOrMenu()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClick
+                onClick = onClick,
+                onLongClick = onLongClickOrMenu
             )
             .focusable(),
         verticalArrangement = Arrangement.spacedBy(6.dp)

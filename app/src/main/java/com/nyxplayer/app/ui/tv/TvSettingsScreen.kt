@@ -59,6 +59,7 @@ import com.nyxplayer.app.data.SubtitleAppearancePrefs
 import com.nyxplayer.app.data.SubtitleBgStyle
 import com.nyxplayer.app.data.SubtitlePriority
 import com.nyxplayer.app.data.UserCredentials
+import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.ui.formatFileSize
 import com.nyxplayer.app.ui.theme.AppleTvColors
@@ -97,6 +98,14 @@ fun TvSettingsScreen(
     val subtitlePrefs by (credentialsRepository?.subtitleAppearanceFlow
         ?: remember { MutableStateFlow(SubtitleAppearancePrefs()) })
         .collectAsStateWithLifecycle(initialValue = SubtitleAppearancePrefs())
+    val mediaItems by (app?.tdlibManager?.mediaItems ?: remember { MutableStateFlow(emptyList()) })
+        .collectAsStateWithLifecycle()
+    val localFiles by (app?.localLibraryManager?.localFiles ?: remember { MutableStateFlow(emptyList()) })
+        .collectAsStateWithLifecycle()
+    val libraryStats = remember(mediaItems, localFiles) {
+        val grouped = MediaGroupingEngine.groupMedia(mediaItems)
+        "${grouped.movies.size} Movies • ${grouped.seriesFolders.size} Series • ${localFiles.size} Local Files"
+    }
 
     var cacheBytes by remember {
         mutableStateOf(
@@ -397,6 +406,19 @@ fun TvSettingsScreen(
                         coroutineScope.launch {
                             credentialsRepository?.setAutoSyncSubtitles(!subtitlePrefs.autoSyncSubtitles)
                         }
+                    }
+                )
+            }
+
+            item {
+                TvSettingsRow(
+                    icon = Icons.Rounded.Refresh,
+                    title = "Library Stats",
+                    subtitle = libraryStats,
+                    actionLabel = "${mediaItems.size} Total",
+                    onClick = {
+                        onRefreshAllMetadata()
+                        Toast.makeText(context, "Refreshing metadata...", Toast.LENGTH_SHORT).show()
                     }
                 )
             }

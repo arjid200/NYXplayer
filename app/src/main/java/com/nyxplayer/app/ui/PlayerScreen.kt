@@ -110,7 +110,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
@@ -338,6 +340,9 @@ fun PlayerScreen(
     var aspectMode by remember { mutableStateOf(AspectMode.FIT) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var sleepTimerMinutes by remember { mutableIntStateOf(0) }
+    var nightModeEnabled by remember { mutableStateOf(false) }
+    var showUpNextOverlay by remember { mutableStateOf(false) }
+    var upNextCountdownSec by remember { mutableIntStateOf(10) }
     var showStreamInfoOverlay by remember { mutableStateOf(false) }
     var activeTracksTab by remember { mutableStateOf<TracksSheetTab?>(null) }
     val showTracksSheet = activeTracksTab != null
@@ -1124,7 +1129,10 @@ fun PlayerScreen(
                     }
                 } else if (state == Player.STATE_ENDED) {
                     playbackPositionStore?.markCompleted(item, exoPlayer.duration)
-                    onNextEpisode?.invoke()
+                    if (onNextEpisode != null) {
+                        upNextCountdownSec = 10
+                        showUpNextOverlay = true
+                    }
                 }
             }
 
@@ -1445,6 +1453,37 @@ fun PlayerScreen(
             exoPlayer.pause()
             sleepTimerMinutes = 0
             aspectToastText = "Sleep timer paused playback"
+        }
+    }
+
+    DisposableEffect(nightModeEnabled) {
+        val enhancer = if (nightModeEnabled) {
+            runCatching {
+                android.media.audiofx.LoudnessEnhancer(exoPlayer.audioSessionId).apply {
+                    setTargetGain(900)
+                    enabled = true
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+        onDispose {
+            runCatching {
+                enhancer?.enabled = false
+                enhancer?.release()
+            }
+        }
+    }
+
+    LaunchedEffect(showUpNextOverlay) {
+        if (showUpNextOverlay && onNextEpisode != null) {
+            for (sec in 10 downTo 1) {
+                upNextCountdownSec = sec
+                kotlinx.coroutines.delay(1_000L)
+                if (!showUpNextOverlay) return@LaunchedEffect
+            }
+            showUpNextOverlay = false
+            onNextEpisode.invoke()
         }
     }
 
@@ -2937,6 +2976,98 @@ fun PlayerScreen(
                             )
                         }
 
+                        var introFocused by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (introFocused) Color(0x44FFFFFF) else Color.Transparent)
+                                .border(
+                                    width = if (introFocused) 2.dp else 0.dp,
+                                    color = if (introFocused) Color.White else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .onFocusChanged { introFocused = it.isFocused }
+                                .clickable {
+                                    val target = (exoPlayer.currentPosition + 85_000L).let {
+                                        if (durationMs > 0L) it.coerceAtMost(durationMs) else it
+                                    }
+                                    subtitleSyncEngine.onSeek(target)
+                                    exoPlayer.seekTo(target)
+                                    currentPositionMs = target
+                                    aspectToastText = "Skipped +85s"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "+85s",
+                                color = AppleTvColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        var nightFocused by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (nightFocused) Color(0x44FFFFFF) else Color.Transparent)
+                                .border(
+                                    width = if (nightFocused) 2.dp else 0.dp,
+                                    color = if (nightFocused) Color.White else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .onFocusChanged { nightFocused = it.isFocused }
+                                .clickable {
+                                    nightModeEnabled = !nightModeEnabled
+                                    aspectToastText = if (nightModeEnabled) "Night Mode ON (+9 dB)" else "Night Mode OFF"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Hearing,
+                                contentDescription = "Night Mode",
+                                tint = if (nightModeEnabled) Color(0xFF7CE8FF) else AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        val supportsPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                        if (supportsPip) {
+                            var pipFocused by remember { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (pipFocused) Color(0x44FFFFFF) else Color.Transparent)
+                                    .border(
+                                        width = if (pipFocused) 2.dp else 0.dp,
+                                        color = if (pipFocused) Color.White else Color.Transparent,
+                                        shape = CircleShape
+                                    )
+                                    .onFocusChanged { pipFocused = it.isFocused }
+                                    .clickable {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            runCatching {
+                                                activity?.enterPictureInPictureMode(
+                                                    PictureInPictureParams.Builder().build()
+                                                )
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PictureInPictureAlt,
+                                    contentDescription = "Picture in Picture",
+                                    tint = AppleTvColors.TextPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
                         if (!isTv) {
                             Row(
                                 modifier = Modifier
@@ -3018,6 +3149,41 @@ fun PlayerScreen(
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
+        if (showUpNextOverlay && onNextEpisode != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 36.dp, bottom = 36.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xE614151A))
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Up Next in ${upNextCountdownSec}s",
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    com.nyxplayer.app.ui.tv.TvFrostedPillButton(
+                        label = "Play Now",
+                        icon = Icons.Rounded.PlayArrow,
+                        isPrimary = true,
+                        onClick = {
+                            showUpNextOverlay = false
+                            onNextEpisode.invoke()
+                        }
+                    )
+                    com.nyxplayer.app.ui.tv.TvFrostedPillButton(
+                        label = "Cancel",
+                        onClick = { showUpNextOverlay = false }
                     )
                 }
             }

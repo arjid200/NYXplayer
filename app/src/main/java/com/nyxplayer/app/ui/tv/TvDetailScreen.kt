@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,18 +68,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.nyxplayer.app.NyxApplication
 import com.nyxplayer.app.download.DownloadStatus
 import com.nyxplayer.app.download.DownloadTaskState
 import com.nyxplayer.app.media.EpisodeItem
+import com.nyxplayer.app.media.FanartApiService
 import com.nyxplayer.app.media.MediaLibraryEntry
 import com.nyxplayer.app.media.MovieEntry
 import com.nyxplayer.app.media.SeriesFolder
+import com.nyxplayer.app.media.TmdbDetailInfo
+import com.nyxplayer.app.player.PlaybackPositionStore
+import com.nyxplayer.app.player.PlaybackProgress
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.ui.ArtworkBackdrop
 import com.nyxplayer.app.ui.formatFileSize
 import com.nyxplayer.app.ui.theme.AppleTvColors
 import com.nyxplayer.app.util.DeviceProfile
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @Composable
 fun TvDetailScreen(
@@ -99,9 +112,33 @@ fun TvDetailScreen(
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as? NyxApplication }
+    val coroutineScope = rememberCoroutineScope()
+    val progressMap by (app?.playbackPositionStore?.progressMap
+        ?: remember { MutableStateFlow(emptyMap()) })
+        .collectAsStateWithLifecycle()
+    val watchedKeys by (app?.credentialsRepository?.watchedKeysFlow
+        ?: remember { MutableStateFlow(emptySet()) })
+        .collectAsStateWithLifecycle(initialValue = emptySet())
     val allowHw = remember { DeviceProfile.supportsHardwareBitmaps() }
     val playFocusRequester = remember { FocusRequester() }
     var confirmRemove by remember { mutableStateOf(false) }
+
+    val tmdbId = remember(entry) {
+        when (entry) {
+            is MovieEntry -> entry.item.tmdbId
+            is SeriesFolder -> entry.seasons.firstOrNull()?.episodes?.firstOrNull()?.item?.tmdbId
+        }
+    }
+    var tmdbInfo by remember(tmdbId) { mutableStateOf<TmdbDetailInfo?>(null) }
+    LaunchedEffect(tmdbId, entry) {
+        if (tmdbId != null && tmdbId > 0) {
+            tmdbInfo = withContext(Dispatchers.IO) {
+                val client = app?.sharedArtworkHttpClient ?: FanartApiService.buildDoHHttpClient()
+                FanartApiService(client).fetchTmdbDetailInfo(tmdbId, entry is SeriesFolder)
+            }
+        }
+    }
 
     LaunchedEffect(entry) {
         runCatching { playFocusRequester.requestFocus() }
@@ -127,12 +164,32 @@ fun TvDetailScreen(
         }
     }
 
-    val primaryItem = remember(entry) {
+    val primaryEpisodeMatch = remember(entry, progressMap, watchedKeys) {
+        if (entry is SeriesFolder) {
+            val allEps = entry.seasons.flatMap { s -> s.episodes.map { s.seasonNumber to it } }
+            val inProgress = allEps.firstOrNull { (_, ep) ->
+                val p = progressMap[PlaybackPositionStore.keyFor(ep.item)]
+                p != null && p.positionMs >= 5_000L && !p.completed
+            }
+            inProgress ?: allEps.firstOrNull { (_, ep) ->
+                val p = progressMap[PlaybackPositionStore.keyFor(ep.item)]
+                val epKey = "ep_${ep.item.itemKey}"
+                p?.completed != true && epKey !in watchedKeys
+            } ?: allEps.firstOrNull()
+        } else null
+    }
+    val primaryItem = remember(entry, primaryEpisodeMatch) {
         when (entry) {
             is MovieEntry -> entry.item
-            is SeriesFolder -> entry.seasons.firstOrNull()?.episodes?.firstOrNull()?.item
+            is SeriesFolder -> primaryEpisodeMatch?.second?.item
         }
     }
+    val primaryProgress = remember(primaryItem, progressMap) {
+        primaryItem?.let { progressMap[PlaybackPositionStore.keyFor(it)] }
+    }
+    val canResumePrimary = primaryProgress != null &&
+        primaryProgress.positionMs >= 5_000L &&
+        !primaryProgress.completed
 
     val primaryTask = primaryItem?.let { downloads[it.itemKey] }
     val isPrimaryCompleted = primaryTask?.status is DownloadStatus.Completed ||
@@ -229,28 +286,70 @@ fun TvDetailScreen(
                             )
                         }
 
-                        val metaText = when (entry) {
-                            is MovieEntry -> {
-                                val sizeStr = formatFileSize(entry.item.fileSize)
-                                "Movie  •  $sizeStr"
+                        val metaParts = buildList {
+                            when (entry) {
+                                is MovieEntry -> {
+                                    add("Movie")
+                                    tmdbInfo?.releaseYear?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    tmdbInfo?.runtimeMinutes?.takeIf { it > 0 }?.let { add("${it}m") }
+                                    add(formatFileSize(entry.item.fileSize))
+                                }
+                                is SeriesFolder -> {
+                                    add("${entry.seasons.size} Seasons")
+                                    add("${entry.totalEpisodes} Episodes")
+                                    tmdbInfo?.releaseYear?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                }
                             }
-                            is SeriesFolder -> {
-                                "${entry.seasons.size} Seasons  •  ${entry.totalEpisodes} Episodes"
+                            tmdbInfo?.rating?.takeIf { it > 0.0 }?.let {
+                                add("★ ${String.format(Locale.US, "%.1f", it)}")
                             }
                         }
                         Text(
-                            text = metaText,
-                            color = AppleTvColors.MetadataLight.copy(alpha = 0.8f),
+                            text = metaParts.joinToString("  •  "),
+                            color = AppleTvColors.MetadataLight.copy(alpha = 0.88f),
                             fontSize = 13.sp
                         )
+
+                        tmdbInfo?.genres?.takeIf { it.isNotEmpty() }?.let { g ->
+                            Text(
+                                text = g.take(4).joinToString(" • "),
+                                color = AppleTvColors.TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        tmdbInfo?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+                            Text(
+                                text = overview,
+                                color = Color.White.copy(alpha = 0.82f),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
                         if (entry is MovieEntry) {
                             Text(
                                 text = entry.item.fileName,
                                 color = AppleTvColors.TextSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 2,
+                                fontSize = 11.sp,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (canResumePrimary && primaryProgress != null) {
+                            LinearProgressIndicator(
+                                progress = { primaryProgress.watchedFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                color = Color.White,
+                                trackColor = Color.White.copy(alpha = 0.2f)
                             )
                         }
                     }
@@ -263,8 +362,24 @@ fun TvDetailScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (primaryItem != null) {
+                        val playLabel = when {
+                            canResumePrimary && primaryProgress != null -> {
+                                val mins = primaryProgress.positionMs / 60_000L
+                                val secs = (primaryProgress.positionMs / 1_000L) % 60L
+                                val timeStr = String.format(Locale.US, "%d:%02d", mins, secs)
+                                if (entry is SeriesFolder && primaryEpisodeMatch != null) {
+                                    "Resume S${primaryEpisodeMatch.first}E${primaryEpisodeMatch.second.episodeNumber} ($timeStr)"
+                                } else {
+                                    "Resume ($timeStr)"
+                                }
+                            }
+                            entry is SeriesFolder && primaryEpisodeMatch != null -> {
+                                "Play S${primaryEpisodeMatch.first}E${primaryEpisodeMatch.second.episodeNumber}"
+                            }
+                            else -> "Play"
+                        }
                         TvFrostedPillButton(
-                            label = if (entry is SeriesFolder) "Play Ep 1" else "Play",
+                            label = playLabel,
                             icon = Icons.Rounded.PlayArrow,
                             isPrimary = true,
                             onClick = {
@@ -273,6 +388,17 @@ fun TvDetailScreen(
                             },
                             focusRequester = playFocusRequester
                         )
+                        if (canResumePrimary) {
+                            TvFrostedPillButton(
+                                label = "Restart",
+                                icon = Icons.Rounded.RestartAlt,
+                                onClick = {
+                                    app?.playbackPositionStore?.clearProgress(primaryItem)
+                                    isLaunchingPlayback = true
+                                    onPlayMedia(primaryItem)
+                                }
+                            )
+                        }
                     }
                     TvFrostedPillButton(
                         label = if (isFavorite) "Saved" else "Watchlist",
@@ -329,7 +455,8 @@ fun TvDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         items(entry.seasons, key = { it.seasonNumber }) { season ->
                             val active = season.seasonNumber == currentSeasonGroup?.seasonNumber
@@ -338,6 +465,26 @@ fun TvDetailScreen(
                                 isPrimary = active,
                                 onClick = { selectedSeason = season.seasonNumber }
                             )
+                        }
+                        if (currentSeasonGroup != null) {
+                            item(key = "mark_season_watched") {
+                                val seasonEps = currentSeasonGroup.episodes
+                                val allWatched = seasonEps.isNotEmpty() && seasonEps.all {
+                                    "ep_${it.item.itemKey}" in watchedKeys ||
+                                        progressMap[PlaybackPositionStore.keyFor(it.item)]?.completed == true
+                                }
+                                TvFrostedPillButton(
+                                    label = if (allWatched) "Unwatch Season" else "Mark Season Watched",
+                                    icon = if (allWatched) Icons.Rounded.RadioButtonUnchecked else Icons.Rounded.CheckCircle,
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            seasonEps.forEach { ep ->
+                                                app?.credentialsRepository?.setWatched("ep_${ep.item.itemKey}", !allWatched)
+                                            }
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -348,9 +495,13 @@ fun TvDetailScreen(
                     ) {
                         val episodes = currentSeasonGroup?.episodes.orEmpty()
                         items(episodes, key = { it.item.itemKey }) { ep ->
+                            val epProgress = progressMap[PlaybackPositionStore.keyFor(ep.item)]
+                            val epWatched = "ep_${ep.item.itemKey}" in watchedKeys || epProgress?.completed == true
                             TvEpisodeRow(
                                 episode = ep,
                                 downloadTask = downloads[ep.item.itemKey],
+                                progress = epProgress,
+                                isWatched = epWatched,
                                 onPlay = {
                                     isLaunchingPlayback = true
                                     onPlayMedia(ep.item)
@@ -368,6 +519,8 @@ fun TvDetailScreen(
 private fun TvEpisodeRow(
     episode: EpisodeItem,
     downloadTask: DownloadTaskState?,
+    progress: PlaybackProgress?,
+    isWatched: Boolean,
     onPlay: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -402,12 +555,28 @@ private fun TvEpisodeRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(
-            imageVector = Icons.Rounded.PlayArrow,
-            contentDescription = "Play",
-            tint = Color.White,
-            modifier = Modifier.size(20.dp)
-        )
+        if (!episode.item.episodeStillUrl.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .width(84.dp)
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            ) {
+                ArtworkBackdrop(
+                    artworkPath = episode.item.episodeStillUrl,
+                    fallbackColors = listOf(Color(0xFF1C1F26), Color(0xFF0E1014)),
+                    contentDescription = episode.episodeTitle,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = "Play",
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 text = episode.episodeTitle,
@@ -422,6 +591,16 @@ private fun TvEpisodeRow(
                 color = AppleTvColors.TextSecondary,
                 fontSize = 12.sp
             )
+            if (progress != null && progress.positionMs >= 5_000L && !progress.completed) {
+                LinearProgressIndicator(
+                    progress = { progress.watchedFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = Color.White.copy(alpha = 0.85f),
+                    trackColor = Color.White.copy(alpha = 0.16f)
+                )
+            }
             if (downloadTask != null && downloadTask.status is DownloadStatus.Downloading) {
                 LinearProgressIndicator(
                     progress = { downloadTask.progress.coerceIn(0f, 1f) },
@@ -432,6 +611,14 @@ private fun TvEpisodeRow(
                     trackColor = Color.White.copy(alpha = 0.2f)
                 )
             }
+        }
+        if (isWatched) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = "Watched",
+                tint = Color.White.copy(alpha = 0.88f),
+                modifier = Modifier.size(18.dp)
+            )
         }
         if (downloadTask?.status is DownloadStatus.Completed) {
             Icon(
