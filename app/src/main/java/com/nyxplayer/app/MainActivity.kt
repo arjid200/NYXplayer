@@ -1,9 +1,11 @@
 package com.nyxplayer.app
 
 import android.app.Activity
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.view.Display
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -127,7 +129,16 @@ class MainActivity : ComponentActivity() {
                             ?.getQueryParameter("key")
                     )
                 }
-                var activeLocalFileUri by rememberSaveable { mutableStateOf<String?>(null) }
+                var activeLocalFileUri by rememberSaveable {
+                    mutableStateOf<String?>(
+                        if (intent?.action == Intent.ACTION_VIEW &&
+                            intent?.data != null &&
+                            intent?.data?.scheme != "nyxplayer"
+                        ) {
+                            intent?.data?.toString()
+                        } else null
+                    )
+                }
 
                 var pendingDuplicateItem by remember { mutableStateOf<ForwardedMediaItem?>(null) }
                 var pendingRenameTarget by remember { mutableStateOf<Pair<Uri, String>?>(null) }
@@ -248,6 +259,7 @@ class MainActivity : ComponentActivity() {
 
                 val currentRouteKey = when {
                     credentialsLoadState is CredentialsLoadState.Loading -> "loading"
+                    activeLocalFileUri != null -> "player"
                     credentialsLoadState is CredentialsLoadState.Missing -> "setup_initial"
                     authPromptState !is AuthPromptState.None && !isEditingSettings -> "setup_initial"
                     activePlayerItem != null || activeLocalFile != null -> "player"
@@ -331,23 +343,33 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        activeLocalFile != null -> {
+                        activeLocalFile != null || activeLocalFileUri != null -> {
+                            val resolvedUri = activeLocalFile?.mediaStoreUri ?: Uri.parse(activeLocalFileUri!!)
+                            val resolvedName = activeLocalFile?.displayName ?: run {
+                                var name: String? = null
+                                runCatching {
+                                    contentResolver.query(resolvedUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                        if (c.moveToFirst()) name = c.getString(0)
+                                    }
+                                }
+                                name ?: resolvedUri.lastPathSegment ?: "Video.mp4"
+                            }
                             BackHandler { activeLocalFileUri = null }
                             val syntheticItem = ForwardedMediaItem(
                                 chatId = 0L,
-                                messageId = activeLocalFile.dateModifiedSec,
+                                messageId = activeLocalFile?.dateModifiedSec ?: 0L,
                                 fileId = 0,
-                                fileName = activeLocalFile.displayName,
-                                fileSize = activeLocalFile.sizeBytes,
-                                mimeType = activeLocalFile.mimeType,
+                                fileName = resolvedName,
+                                fileSize = activeLocalFile?.sizeBytes ?: 0L,
+                                mimeType = activeLocalFile?.mimeType ?: "video/*",
                                 senderUserId = 0L,
-                                receivedAtEpochSec = activeLocalFile.dateModifiedSec.toInt()
+                                receivedAtEpochSec = (activeLocalFile?.dateModifiedSec ?: 0L).toInt()
                             )
                             PlayerScreen(
                                 item = syntheticItem,
                                 downloadTaskState = null,
                                 tdlibManager = app.tdlibManager,
-                                directPlayUri = activeLocalFile.mediaStoreUri,
+                                directPlayUri = resolvedUri,
                                 onBack = { activeLocalFileUri = null }
                             )
                         }
@@ -463,6 +485,7 @@ class MainActivity : ComponentActivity() {
                                         onRefreshAllMetadata = { app.tdlibManager.refreshAllMetadata() },
                                         onResetDatabase = {
                                             scope.launch {
+                                                TvWatchNextManager.clearAllWatchNext(this@MainActivity)
                                                 app.resetCredentials()
                                                 isEditingSettings = false
                                                 isShowingSettings = false
@@ -489,6 +512,7 @@ class MainActivity : ComponentActivity() {
                                         onRefreshAllMetadata = { app.tdlibManager.refreshAllMetadata() },
                                         onResetDatabase = {
                                             scope.launch {
+                                                TvWatchNextManager.clearAllWatchNext(this@MainActivity)
                                                 app.resetCredentials()
                                                 isEditingSettings = false
                                                 isShowingSettings = false

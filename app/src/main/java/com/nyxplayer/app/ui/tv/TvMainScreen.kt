@@ -205,6 +205,7 @@ fun TvMainScreen(
     val tvScope = rememberCoroutineScope()
     var wasInDetail by remember { mutableStateOf(false) }
     var lastSelectedDetailKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastSelectedShelfId by rememberSaveable { mutableStateOf<String?>(null) }
     val focusMemoryRequester = remember { FocusRequester() }
     var contextMenuEntry by remember { mutableStateOf<MediaLibraryEntry?>(null) }
 
@@ -308,7 +309,9 @@ fun TvMainScreen(
                         onReconnectTelegram = onReconnectTelegram,
                         onEntryContextMenu = { entry -> contextMenuEntry = entry },
                         focusMemoryKey = lastSelectedDetailKey,
+                        focusMemoryShelfId = lastSelectedShelfId,
                         focusMemoryRequester = focusMemoryRequester,
+                        onRememberShelf = { shelfId -> lastSelectedShelfId = shelfId },
                         listState = homeListState
                     )
                 }
@@ -343,6 +346,8 @@ fun TvMainScreen(
                         localFiles = localFiles,
                         mediaItems = mediaItems,
                         downloads = downloads,
+                        playbackProgressMap = playbackProgressMap,
+                        watchedKeys = watchedKeys,
                         firstItemFocusRequester = libraryFirstFocus,
                         onPlayLocalFile = onPlayLocalFile,
                         onDeleteLocalFile = onDeleteLocalFile,
@@ -687,6 +692,8 @@ private fun TvLibraryTab(
     localFiles: List<LocalMediaFile>,
     mediaItems: List<ForwardedMediaItem>,
     downloads: Map<String, DownloadTaskState>,
+    playbackProgressMap: Map<String, com.nyxplayer.app.player.PlaybackProgress>,
+    watchedKeys: Set<String>,
     firstItemFocusRequester: FocusRequester,
     onPlayLocalFile: (LocalMediaFile) -> Unit,
     onDeleteLocalFile: (Uri, String, ForwardedMediaItem?) -> Unit,
@@ -824,9 +831,11 @@ private fun TvLibraryTab(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val localProg = linked?.let { playbackProgressMap[PlaybackPositionStore.keyFor(it)] }
+                val isLocalWatched = linked?.let { "m_${it.itemKey}" in watchedKeys || localProg?.completed == true } == true
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = local.displayName,
+                        text = if (isLocalWatched) "✓ ${local.displayName}" else local.displayName,
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -838,6 +847,14 @@ private fun TvLibraryTab(
                         color = AppleTvColors.TextSecondary,
                         fontSize = 12.sp
                     )
+                    if (localProg != null && localProg.positionMs >= 5_000L && !localProg.completed) {
+                        LinearProgressIndicator(
+                            progress = { localProg.watchedFraction },
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                            color = Color.White,
+                            trackColor = Color.White.copy(alpha = 0.18f)
+                        )
+                    }
                 }
                 TvFrostedPillButton(
                     label = "Play",

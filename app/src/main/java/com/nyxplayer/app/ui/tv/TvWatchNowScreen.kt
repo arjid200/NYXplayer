@@ -2,6 +2,7 @@ package com.nyxplayer.app.ui.tv
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,11 +32,13 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -73,7 +76,9 @@ fun TvWatchNowScreen(
     onReconnectTelegram: () -> Unit = {},
     onEntryContextMenu: (MediaLibraryEntry) -> Unit = {},
     focusMemoryKey: String? = null,
+    focusMemoryShelfId: String? = null,
     focusMemoryRequester: FocusRequester? = null,
+    onRememberShelf: (String) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
@@ -190,12 +195,16 @@ fun TvWatchNowScreen(
         if (favoriteEntries.isNotEmpty()) {
             item(key = "tv_shelf_favorites") {
                 TvEntryPosterShelf(
+                    shelfId = "favorites",
                     title = "Watchlist",
                     entries = favoriteEntries,
                     watchedKeys = watchedKeys,
-                    focusMemoryKey = focusMemoryKey,
+                    focusMemoryKey = if (focusMemoryShelfId == "favorites") focusMemoryKey else null,
                     focusMemoryRequester = focusMemoryRequester,
-                    onEntryClick = onOpenDetails,
+                    onEntryClick = { entry ->
+                        onRememberShelf("favorites")
+                        onOpenDetails(entry)
+                    },
                     onEntryContextMenu = onEntryContextMenu
                 )
             }
@@ -204,12 +213,16 @@ fun TvWatchNowScreen(
         if (recentlyAdded.isNotEmpty()) {
             item(key = "tv_shelf_recent") {
                 TvEntryPosterShelf(
+                    shelfId = "recent",
                     title = "Recently Added",
                     entries = recentlyAdded,
                     watchedKeys = watchedKeys,
-                    focusMemoryKey = focusMemoryKey,
+                    focusMemoryKey = if (focusMemoryShelfId == null || focusMemoryShelfId == "recent") focusMemoryKey else null,
                     focusMemoryRequester = focusMemoryRequester,
-                    onEntryClick = onOpenDetails,
+                    onEntryClick = { entry ->
+                        onRememberShelf("recent")
+                        onOpenDetails(entry)
+                    },
                     onEntryContextMenu = onEntryContextMenu
                 )
             }
@@ -218,12 +231,16 @@ fun TvWatchNowScreen(
         if (unwatchedEntries.isNotEmpty()) {
             item(key = "tv_shelf_unwatched") {
                 TvEntryPosterShelf(
+                    shelfId = "unwatched",
                     title = "Unwatched",
                     entries = unwatchedEntries,
                     watchedKeys = watchedKeys,
-                    focusMemoryKey = focusMemoryKey,
+                    focusMemoryKey = if (focusMemoryShelfId == "unwatched") focusMemoryKey else null,
                     focusMemoryRequester = focusMemoryRequester,
-                    onEntryClick = onOpenDetails,
+                    onEntryClick = { entry ->
+                        onRememberShelf("unwatched")
+                        onOpenDetails(entry)
+                    },
                     onEntryContextMenu = onEntryContextMenu
                 )
             }
@@ -232,12 +249,16 @@ fun TvWatchNowScreen(
         if (groupedLibrary.movies.isNotEmpty()) {
             item(key = "tv_shelf_movies") {
                 TvEntryPosterShelf(
+                    shelfId = "movies",
                     title = "Movies",
                     entries = groupedLibrary.movies.take(20),
                     watchedKeys = watchedKeys,
-                    focusMemoryKey = focusMemoryKey,
+                    focusMemoryKey = if (focusMemoryShelfId == "movies") focusMemoryKey else null,
                     focusMemoryRequester = focusMemoryRequester,
-                    onEntryClick = onOpenDetails,
+                    onEntryClick = { entry ->
+                        onRememberShelf("movies")
+                        onOpenDetails(entry)
+                    },
                     onEntryContextMenu = onEntryContextMenu
                 )
             }
@@ -246,12 +267,16 @@ fun TvWatchNowScreen(
         if (groupedLibrary.seriesFolders.isNotEmpty()) {
             item(key = "tv_shelf_series") {
                 TvEntryPosterShelf(
+                    shelfId = "series",
                     title = "TV Shows",
                     entries = groupedLibrary.seriesFolders.take(20),
                     watchedKeys = watchedKeys,
-                    focusMemoryKey = focusMemoryKey,
+                    focusMemoryKey = if (focusMemoryShelfId == "series") focusMemoryKey else null,
                     focusMemoryRequester = focusMemoryRequester,
-                    onEntryClick = onOpenDetails,
+                    onEntryClick = { entry ->
+                        onRememberShelf("series")
+                        onOpenDetails(entry)
+                    },
                     onEntryContextMenu = onEntryContextMenu
                 )
             }
@@ -462,6 +487,7 @@ private fun TvEmptyHeroBanner(
 
 @Composable
 private fun TvEntryPosterShelf(
+    shelfId: String,
     title: String,
     entries: List<MediaLibraryEntry>,
     watchedKeys: Set<String> = emptySet(),
@@ -521,6 +547,7 @@ private fun TvEntryPosterShelf(
     )
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun <T> TvPosterShelf(
     title: String,
@@ -535,7 +562,7 @@ private fun <T> TvPosterShelf(
     onItemClick: (T) -> Unit,
     onItemLongClickOrMenu: ((T) -> Unit)? = null
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(
             text = title,
             color = Color.White,
@@ -544,7 +571,10 @@ private fun <T> TvPosterShelf(
             modifier = Modifier.padding(horizontal = TvMetrics.SafeHorizontal)
         )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = TvMetrics.SafeHorizontal),
+            modifier = Modifier
+                .focusGroup()
+                .focusRestorer(),
+            contentPadding = PaddingValues(horizontal = TvMetrics.SafeHorizontal, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             itemsIndexed(items = items, key = { _, item -> keySelector(item) }) { index, item ->

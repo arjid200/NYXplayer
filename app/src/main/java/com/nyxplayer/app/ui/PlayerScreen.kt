@@ -113,6 +113,10 @@ import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
@@ -341,6 +345,8 @@ fun PlayerScreen(
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var sleepTimerMinutes by remember { mutableIntStateOf(0) }
     var nightModeEnabled by remember { mutableStateOf(false) }
+    var repeatOneEnabled by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
     var showUpNextOverlay by remember { mutableStateOf(false) }
     var upNextCountdownSec by remember { mutableIntStateOf(10) }
     var showStreamInfoOverlay by remember { mutableStateOf(false) }
@@ -696,6 +702,13 @@ fun PlayerScreen(
 
         ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
+            .setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                /* handleAudioFocus = */ true
+            )
             .setWakeMode(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     C.WAKE_MODE_NETWORK
@@ -929,7 +942,32 @@ fun PlayerScreen(
         if (localCompletedUri != null) {
             isPreparingStream = false
             resolvedStreamUri = localCompletedUri
-            exoPlayer.setMediaItem(MediaItem.Builder().setUri(localCompletedUri).build())
+            val sidecarSub = if (localCompletedUri.scheme == "file" && !localCompletedUri.path.isNullOrBlank()) {
+                val videoFile = java.io.File(localCompletedUri.path!!)
+                val baseName = videoFile.nameWithoutExtension
+                val parent = videoFile.parentFile
+                listOf(
+                    "srt" to androidx.media3.common.MimeTypes.APPLICATION_SUBRIP,
+                    "vtt" to androidx.media3.common.MimeTypes.TEXT_VTT,
+                    "ass" to androidx.media3.common.MimeTypes.TEXT_SSA,
+                    "ssa" to androidx.media3.common.MimeTypes.TEXT_SSA
+                )
+                    .firstNotNullOfOrNull { (ext, mime) ->
+                        val subFile = parent?.let { java.io.File(it, "$baseName.$ext") }
+                        if (subFile != null && subFile.exists() && subFile.isFile) {
+                            MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(subFile))
+                                .setMimeType(mime)
+                                .setLanguage("en")
+                                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                                .build()
+                        } else null
+                    }
+            } else null
+            val mediaItemBuilder = MediaItem.Builder().setUri(localCompletedUri)
+            if (sidecarSub != null) {
+                mediaItemBuilder.setSubtitleConfigurations(listOf(sidecarSub))
+            }
+            exoPlayer.setMediaItem(mediaItemBuilder.build())
             exoPlayer.playWhenReady = true
             exoPlayer.prepare()
         } else {
@@ -1445,6 +1483,14 @@ fun PlayerScreen(
 
     LaunchedEffect(playbackSpeed, isHold2xActive) {
         exoPlayer.setPlaybackSpeed(if (isHold2xActive) 2.0f else playbackSpeed)
+    }
+
+    LaunchedEffect(repeatOneEnabled) {
+        exoPlayer.repeatMode = if (repeatOneEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    LaunchedEffect(isMuted) {
+        exoPlayer.volume = if (isMuted) 0f else 1f
     }
 
     LaunchedEffect(sleepTimerMinutes) {
@@ -3029,6 +3075,58 @@ fun PlayerScreen(
                                 imageVector = Icons.Rounded.Hearing,
                                 contentDescription = "Night Mode",
                                 tint = if (nightModeEnabled) Color(0xFF7CE8FF) else AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        var repeatFocused by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (repeatFocused) Color(0x44FFFFFF) else Color.Transparent)
+                                .border(
+                                    width = if (repeatFocused) 2.dp else 0.dp,
+                                    color = if (repeatFocused) Color.White else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .onFocusChanged { repeatFocused = it.isFocused }
+                                .clickable {
+                                    repeatOneEnabled = !repeatOneEnabled
+                                    aspectToastText = if (repeatOneEnabled) "Repeat One ON" else "Repeat OFF"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (repeatOneEnabled) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                contentDescription = "Repeat",
+                                tint = if (repeatOneEnabled) Color(0xFF7CE8FF) else AppleTvColors.TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        var muteFocused by remember { mutableStateOf(false) }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (muteFocused) Color(0x44FFFFFF) else Color.Transparent)
+                                .border(
+                                    width = if (muteFocused) 2.dp else 0.dp,
+                                    color = if (muteFocused) Color.White else Color.Transparent,
+                                    shape = CircleShape
+                                )
+                                .onFocusChanged { muteFocused = it.isFocused }
+                                .clickable {
+                                    isMuted = !isMuted
+                                    aspectToastText = if (isMuted) "Muted" else "Unmuted"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                contentDescription = if (isMuted) "Unmute" else "Mute",
+                                tint = if (isMuted) Color(0xFFFF8A80) else AppleTvColors.TextPrimary,
                                 modifier = Modifier.size(20.dp)
                             )
                         }

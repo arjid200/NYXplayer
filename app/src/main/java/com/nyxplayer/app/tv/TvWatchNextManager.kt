@@ -116,4 +116,28 @@ object TvWatchNextManager {
             }
         }
     }
+
+    suspend fun clearAllWatchNext(context: Context) = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !DeviceProfile.isTelevision(context)) {
+            return@withContext
+        }
+        runCatching {
+            val resolver = context.contentResolver
+            resolver.query(
+                TvContractCompat.WatchNextPrograms.CONTENT_URI,
+                arrayOf(TvContractCompat.WatchNextPrograms._ID),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(TvContractCompat.WatchNextPrograms._ID)
+                while (cursor.moveToNext()) {
+                    if (idCol >= 0) {
+                        val id = cursor.getLong(idCol)
+                        resolver.delete(TvContractCompat.buildWatchNextProgramUri(id), null, null)
+                    }
+                }
+            }
+        }
+    }
 }
