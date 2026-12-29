@@ -201,7 +201,7 @@ fun TvMainScreen(
         is SeriesFolder -> "s_${entry.seriesTitle}"
     }
 
-    val homeListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val homeScrollState = androidx.compose.foundation.rememberScrollState()
     val tvScope = rememberCoroutineScope()
     var wasInDetail by remember { mutableStateOf(false) }
     var lastSelectedDetailKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -238,7 +238,7 @@ fun TvMainScreen(
             } else {
                 currentTab = focusedTab
                 if (focusedTab == TvTab.HOME) {
-                    homeListState.scrollToItem(0)
+                    homeScrollState.scrollTo(0)
                 }
             }
         }
@@ -312,7 +312,7 @@ fun TvMainScreen(
                         focusMemoryShelfId = lastSelectedShelfId,
                         focusMemoryRequester = focusMemoryRequester,
                         onRememberShelf = { shelfId -> lastSelectedShelfId = shelfId },
-                        listState = homeListState
+                        scrollState = homeScrollState
                     )
                 }
                 TvTab.MOVIES -> {
@@ -397,7 +397,7 @@ fun TvMainScreen(
                     } else {
                         currentTab = tab
                         if (tab == TvTab.HOME) {
-                            tvScope.launch { homeListState.scrollToItem(0) }
+                            tvScope.launch { homeScrollState.scrollTo(0) }
                         }
                     }
                 },
@@ -406,7 +406,7 @@ fun TvMainScreen(
                 },
                 onMoveDownToContent = { tab ->
                     if (tab == TvTab.HOME) {
-                        tvScope.launch { homeListState.scrollToItem(0) }
+                        tvScope.launch { homeScrollState.scrollTo(0) }
                     }
                     val target = when (tab) {
                         TvTab.HOME -> if (groupedLibrary.allEntries.isNotEmpty()) heroPlayFocus else null
