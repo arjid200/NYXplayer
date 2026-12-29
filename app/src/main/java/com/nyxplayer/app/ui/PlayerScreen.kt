@@ -3735,8 +3735,9 @@ private fun AppleTvPillScrubber(
     onScrubEnd: (Float) -> Unit
 ) {
     val density = LocalDensity.current
+    var isFocused by remember { mutableStateOf(false) }
     val trackHeight by animateDpAsState(
-        targetValue = if (isScrubbing) 10.dp else 6.dp,
+        targetValue = if (isScrubbing || isFocused) 10.dp else 6.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMedium, dampingRatio = Spring.DampingRatioNoBouncy),
         label = "appleScrubberHeight"
     )
@@ -3747,6 +3748,50 @@ private fun AppleTvPillScrubber(
             .fillMaxWidth()
             .height(30.dp)
             .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
+            .onFocusChanged { state ->
+                val wasFocused = isFocused
+                isFocused = state.isFocused
+                if (wasFocused && !state.isFocused && isScrubbing) {
+                    onScrubEnd(playedFraction)
+                }
+            }
+            .onKeyEvent { keyEvent ->
+                if (durationMs <= 0L) return@onKeyEvent false
+                if (keyEvent.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val code = keyEvent.key.nativeKeyCode
+                when (code) {
+                    android.view.KeyEvent.KEYCODE_DPAD_LEFT,
+                    android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        val dir = if (code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) 1f else -1f
+                        val repeat = keyEvent.nativeKeyEvent.repeatCount
+                        val mult = when {
+                            repeat >= 12 -> 5f
+                            repeat >= 5 -> 2.5f
+                            else -> 1f
+                        }
+                        val baseStep = (10_000f / durationMs.toFloat()).coerceIn(0.004f, 0.04f)
+                        val step = (baseStep * mult).coerceAtMost(0.06f)
+                        val nextFrac = (playedFraction + dir * step).coerceIn(0f, 1f)
+                        if (!isScrubbing) {
+                            onScrubStart(nextFrac)
+                        } else {
+                            onScrubMove(nextFrac)
+                        }
+                        true
+                    }
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                    android.view.KeyEvent.KEYCODE_ENTER -> {
+                        if (isScrubbing) {
+                            onScrubEnd(playedFraction)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            }
+            .focusable()
             .pointerInput(durationMs) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
@@ -3772,7 +3817,7 @@ private fun AppleTvPillScrubber(
             },
         contentAlignment = Alignment.Center
     ) {
-        if (isScrubbing && durationMs > 0L) {
+        if ((isScrubbing || isFocused) && durationMs > 0L) {
             val previewMs = (playedFraction * durationMs).toLong()
             val xPx = (playedFraction * barWidthPx).roundToInt()
             val halfBubblePx = with(density) { 28.dp.roundToPx() }
@@ -3830,6 +3875,13 @@ private fun AppleTvPillScrubber(
                     topLeft = Offset.Zero,
                     size = Size(playW, size.height),
                     cornerRadius = radius
+                )
+            }
+            if (isFocused || isScrubbing) {
+                drawCircle(
+                    color = Color.White,
+                    radius = size.height * 0.95f,
+                    center = Offset(playW.coerceIn(0f, size.width), size.height / 2f)
                 )
             }
         }
