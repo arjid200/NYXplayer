@@ -1,14 +1,18 @@
 package com.nyxplayer.app.ui.tv
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +43,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -173,6 +178,34 @@ fun TvWatchNowScreen(
     }
     val firstShelfFocus = orderedShelfFocuses.firstOrNull()?.second
 
+    val smoothBringIntoViewSpec = remember {
+        @OptIn(ExperimentalFoundationApi::class)
+        object : BringIntoViewSpec {
+            override val scrollAnimationSpec: AnimationSpec<Float> =
+                tween(durationMillis = 160, easing = TvMetrics.EaseOut)
+
+            override fun calculateScrollDistance(
+                offset: Float,
+                size: Float,
+                containerSize: Float
+            ): Float {
+                val trailingEdge = offset + size
+                val leadingPad = 48f
+                val trailingPad = 48f
+                val raw = when {
+                    offset < leadingPad && trailingEdge > containerSize - trailingPad -> 0f
+                    offset < leadingPad -> offset - leadingPad
+                    trailingEdge > containerSize - trailingPad -> trailingEdge - (containerSize - trailingPad)
+                    else -> 0f
+                }
+                // Suppress tiny sub-12px micro-adjustments that cause vertical shake on horizontal D-pad moves
+                return if (kotlin.math.abs(raw) < 12f) 0f else raw
+            }
+        }
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    CompositionLocalProvider(LocalBringIntoViewSpec provides smoothBringIntoViewSpec) {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -341,6 +374,7 @@ fun TvWatchNowScreen(
                 onEntryContextMenu = onEntryContextMenu
             )
         }
+    }
     }
 }
 

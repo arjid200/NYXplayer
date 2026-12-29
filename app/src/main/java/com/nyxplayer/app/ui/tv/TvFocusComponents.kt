@@ -312,6 +312,11 @@ fun TvPosterCard(
         animationSpec = tween(durationMillis = 150, easing = TvMetrics.EaseOut),
         label = "tvPosterScale"
     )
+    val liftPx by animateFloatAsState(
+        targetValue = if (isFocused) -6f else 0f,
+        animationSpec = tween(durationMillis = 150, easing = TvMetrics.EaseOut),
+        label = "tvPosterLift"
+    )
     val borderColor by animateColorAsState(
         targetValue = if (isFocused) Color.White else Color(0x1EFFFFFF),
         animationSpec = tween(durationMillis = 150, easing = TvMetrics.EaseOut),
@@ -334,6 +339,7 @@ fun TvPosterCard(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                translationY = liftPx
             }
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { state ->
