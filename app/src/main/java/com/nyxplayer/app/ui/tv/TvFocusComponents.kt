@@ -1,6 +1,7 @@
 package com.nyxplayer.app.ui.tv
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -77,10 +78,11 @@ import com.nyxplayer.app.ui.theme.AppleTvColors
 object TvMetrics {
     val SafeHorizontal = 36.dp
     val SafeVertical = 20.dp
-    val TopBarHeight = 40.dp
-    val HeroHeight = 256.dp
-    val PosterWidth = 116.dp
-    val PosterHeight = 174.dp
+    val TopBarHeight = 42.dp
+    val HeroHeight = 286.dp
+    val PosterWidth = 118.dp
+    val PosterHeight = 177.dp
+    val EaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 }
 
 enum class TvTab(
@@ -112,8 +114,8 @@ fun TvTopTabBar(
         Row(
             modifier = Modifier
                 .height(TvMetrics.TopBarHeight)
-                .background(Color(0xFF1A1B20), CircleShape)
-                .border(0.75.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                .background(Color(0xE612141A), CircleShape)
+                .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -127,25 +129,29 @@ fun TvTopTabBar(
                 val rightTarget = if (tabIndex < tabs.lastIndex) tabFocusRequesters[tabs[tabIndex + 1]] else FocusRequester.Cancel
                 val pillBg by animateColorAsState(
                     targetValue = when {
-                        isFocused -> Color(0xFF4A4B52)
-                        isSelected -> Color(0xFF32333A)
+                        isFocused -> Color.White.copy(alpha = 0.94f)
+                        isSelected -> Color(0xFF282C38)
                         else -> Color.Transparent
                     },
-                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                    animationSpec = tween(durationMillis = 140, easing = TvMetrics.EaseOut),
                     label = "tvTabBg"
                 )
                 val tabScale by animateFloatAsState(
-                    targetValue = if (isFocused) 1.06f else 1.0f,
-                    animationSpec = spring(dampingRatio = 0.8f, stiffness = 500f),
+                    targetValue = if (isFocused) 1.04f else 1.0f,
+                    animationSpec = tween(durationMillis = 140, easing = TvMetrics.EaseOut),
                     label = "tvTabScale"
                 )
                 val iconTint by animateColorAsState(
-                    targetValue = if (isSelected || isFocused) Color.White else AppleTvColors.MetadataLight.copy(alpha = 0.72f),
-                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                    targetValue = when {
+                        isFocused -> Color(0xFF0A0B0E)
+                        isSelected -> Color.White
+                        else -> AppleTvColors.MetadataLight.copy(alpha = 0.70f)
+                    },
+                    animationSpec = tween(durationMillis = 140, easing = TvMetrics.EaseOut),
                     label = "tvTabTint"
                 )
 
-                Box(
+                Row(
                     modifier = Modifier
                         .graphicsLayer {
                             scaleX = tabScale
@@ -186,15 +192,25 @@ fun TvTopTabBar(
                             onSelectTab(tab)
                             onMoveDownToContent(tab)
                         }
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = if (isSelected || isFocused) 14.dp else 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = if (isSelected || isFocused) tab.selectedIcon else tab.unselectedIcon,
                         contentDescription = tab.label,
                         tint = iconTint,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
+                    if (isSelected || isFocused) {
+                        Text(
+                            text = tab.label,
+                            color = iconTint,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -292,24 +308,24 @@ fun TvPosterCard(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.06f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+        targetValue = if (isFocused) 1.045f else 1.0f,
+        animationSpec = tween(durationMillis = 150, easing = TvMetrics.EaseOut),
         label = "tvPosterScale"
     )
     val borderColor by animateColorAsState(
         targetValue = if (isFocused) Color.White else Color(0x1EFFFFFF),
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 150, easing = TvMetrics.EaseOut),
         label = "tvPosterBorder"
     )
     val titleColor by animateColorAsState(
-        targetValue = if (isFocused) Color.White else AppleTvColors.MetadataLight.copy(alpha = 0.88f),
-        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+        targetValue = if (isFocused) Color.White else AppleTvColors.MetadataLight.copy(alpha = 0.80f),
+        animationSpec = tween(durationMillis = 150, easing = TvMetrics.EaseOut),
         label = "tvPosterTitle"
     )
     val fallbackPalette = remember(title) {
-        listOf(Color(0xFF1C1F26), Color(0xFF0E1014))
+        listOf(Color(0xFF1A1E28), Color(0xFF0B0D12))
     }
-    val cardShape = remember { RoundedCornerShape(10.dp) }
+    val cardShape = remember { RoundedCornerShape(12.dp) }
 
     Column(
         modifier = modifier
@@ -353,7 +369,7 @@ fun TvPosterCard(
                 .width(TvMetrics.PosterWidth)
                 .height(TvMetrics.PosterHeight)
                 .clip(cardShape)
-                .background(Color(0xFF16171C))
+                .background(Color(0xFF13151C))
                 .border(
                     width = 2.dp,
                     color = borderColor,
@@ -366,12 +382,25 @@ fun TvPosterCard(
                 contentDescription = title,
                 modifier = Modifier.fillMaxSize()
             )
+            if (!badgeText.isNullOrBlank() || (progressFraction != null && progressFraction > 0.01f)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.65f to Color.Transparent,
+                                1.0f to Color(0x88000000)
+                            )
+                        )
+                )
+            }
             if (!badgeText.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
-                        .background(Color(0xCC000000), RoundedCornerShape(6.dp))
+                        .background(Color(0xCC0B0D12), RoundedCornerShape(6.dp))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
@@ -395,7 +424,7 @@ fun TvPosterCard(
                         modifier = Modifier
                             .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
                             .height(3.dp)
-                            .background(Color.White)
+                            .background(Color(0xFFE5B869))
                     )
                 }
             }
@@ -404,7 +433,7 @@ fun TvPosterCard(
             text = title,
             color = titleColor,
             fontSize = 12.sp,
-            fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

@@ -1,5 +1,10 @@
 package com.nyxplayer.app.ui.tv
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,7 +39,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,18 +61,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.nyxplayer.app.NyxApplication
+import com.nyxplayer.app.media.FanartApiService
 import com.nyxplayer.app.media.GroupedMediaLibrary
 import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.media.MediaLibraryEntry
 import com.nyxplayer.app.media.MovieEntry
 import com.nyxplayer.app.media.ParsedMediaKind
 import com.nyxplayer.app.media.SeriesFolder
+import com.nyxplayer.app.media.TmdbDetailInfo
 import com.nyxplayer.app.player.PlaybackProgress
 import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.ui.ArtworkBackdrop
 import com.nyxplayer.app.ui.theme.AppleTvColors
 import com.nyxplayer.app.util.DeviceProfile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @Composable
 fun TvWatchNowScreen(
@@ -340,8 +355,24 @@ private fun TvHeroShowcase(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as? NyxApplication }
     val lowRamOrTv = remember(context) { DeviceProfile.isLowRamOrTv(context) }
     val allowHw = remember { DeviceProfile.supportsHardwareBitmaps() }
+    val tmdbId = remember(entry) {
+        when (entry) {
+            is MovieEntry -> entry.item.tmdbId
+            is SeriesFolder -> entry.seasons.firstOrNull()?.episodes?.firstOrNull()?.item?.tmdbId
+        }
+    }
+    var tmdbInfo by remember(tmdbId) { mutableStateOf<TmdbDetailInfo?>(null) }
+    LaunchedEffect(tmdbId, entry) {
+        if (tmdbId != null && tmdbId > 0) {
+            tmdbInfo = withContext(Dispatchers.IO) {
+                val client = app?.sharedArtworkHttpClient ?: FanartApiService.buildDoHHttpClient()
+                FanartApiService(client).fetchTmdbDetailInfo(tmdbId, entry is SeriesFolder)
+            }
+        }
+    }
 
     val title = when (entry) {
         is MovieEntry -> entry.cleanTitle
@@ -355,31 +386,49 @@ private fun TvHeroShowcase(
         is MovieEntry -> entry.item.clearLogoUrl
         is SeriesFolder -> entry.clearLogoUrl
     }
-    val tags = remember(entry) {
+    val tags = remember(entry, tmdbInfo) {
         when (entry) {
             is MovieEntry -> {
-                val yr = Regex("""\b(19\d{2}|20\d{2})\b""").find(entry.item.fileName)?.value
+                val yr = tmdbInfo?.releaseYear?.takeIf { it.isNotBlank() }
+                    ?: Regex("""\b(19\d{2}|20\d{2})\b""").find(entry.item.fileName)?.value
                 val q = when {
                     entry.item.fileName.contains("2160p", true) -> "4K"
-                    entry.item.fileName.contains("1080p", true) -> "1080p HD"
+                    entry.item.fileName.contains("1080p", true) -> "1080p"
                     entry.item.fileName.contains("720p", true) -> "720p"
                     else -> "HD"
                 }
-                listOfNotNull("Movie", yr, q).joinToString("  •  ")
+                val ratingStr = tmdbInfo?.rating?.takeIf { it > 0.0 }?.let {
+                    "★ ${String.format(Locale.US, "%.1f", it)}"
+                }
+                val runtimeStr = tmdbInfo?.runtimeMinutes?.takeIf { it > 0 }?.let { "${it}m" }
+                listOfNotNull(ratingStr, yr, runtimeStr, q).joinToString("  •  ")
             }
             is SeriesFolder -> {
                 val sCount = entry.seasons.size
-                "TV Series  •  $sCount ${if (sCount == 1) "Season" else "Seasons"}  •  ${entry.totalEpisodes} Episodes"
+                val ratingStr = tmdbInfo?.rating?.takeIf { it > 0.0 }?.let {
+                    "★ ${String.format(Locale.US, "%.1f", it)}"
+                }
+                listOfNotNull(
+                    ratingStr,
+                    "$sCount ${if (sCount == 1) "Season" else "Seasons"}",
+                    "${entry.totalEpisodes} Episodes"
+                ).joinToString("  •  ")
             }
         }
     }
 
     val heroBrush = remember {
         Brush.horizontalGradient(
-            0.0f to Color(0xFF0A0A0D),
-            0.42f to Color(0xF00A0A0D),
-            0.72f to Color(0x730A0A0D),
+            0.0f to Color(0xFF07080C),
+            0.38f to Color(0xEB07080C),
+            0.68f to Color(0x7007080C),
             1.0f to Color.Transparent
+        )
+    }
+    val bottomVignette = remember {
+        Brush.verticalGradient(
+            0.50f to Color.Transparent,
+            1.0f to Color(0xE607080C)
         )
     }
 
@@ -387,35 +436,41 @@ private fun TvHeroShowcase(
         modifier = modifier
             .fillMaxWidth()
             .height(TvMetrics.HeroHeight)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF0E0F14))
-            .border(0.75.dp, Color(0xFF282A32), RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFF0B0D13))
+            .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
     ) {
-        // Landscape cover photo on the right, smoothly faded into the dark left stage
+        // Full-bleed cinema stage on the right, smoothly blended into obsidian left stage
         Row(modifier = Modifier.fillMaxSize()) {
-            Spacer(modifier = Modifier.weight(0.28f))
-            Box(modifier = Modifier.weight(0.72f).fillMaxSize()) {
-                ArtworkBackdrop(
-                    artworkPath = posterUrl,
-                    fallbackColors = listOf(Color(0xFF1E222D), Color(0xFF0E0F14)),
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize()
-                )
+            Spacer(modifier = Modifier.weight(0.20f))
+            Box(modifier = Modifier.weight(0.80f).fillMaxSize()) {
+                AnimatedContent(
+                    targetState = posterUrl,
+                    transitionSpec = {
+                        fadeIn(tween(260, easing = TvMetrics.EaseOut)) togetherWith
+                            fadeOut(tween(180, easing = TvMetrics.EaseOut))
+                    },
+                    label = "heroArtFade"
+                ) { art ->
+                    ArtworkBackdrop(
+                        artworkPath = art,
+                        fallbackColors = listOf(Color(0xFF1C2230), Color(0xFF090B10)),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
 
-        // Single-pass horizontal vignette
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(heroBrush)
-        )
+        // Dual cinema vignette (horizontal + bottom-up)
+        Box(modifier = Modifier.fillMaxSize().background(heroBrush))
+        Box(modifier = Modifier.fillMaxSize().background(bottomVignette))
 
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .fillMaxWidth(0.62f)
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .fillMaxWidth(0.58f)
+                .padding(horizontal = 28.dp, vertical = 22.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (!clearLogoUrl.isNullOrBlank()) {
@@ -449,11 +504,22 @@ private fun TvHeroShowcase(
 
             Text(
                 text = tags,
-                color = AppleTvColors.MetadataLight.copy(alpha = 0.85f),
+                color = Color(0xFFE5B869),
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1
             )
+
+            tmdbInfo?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+                Text(
+                    text = overview,
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
             Spacer(modifier = Modifier.height(4.dp))
 
@@ -624,13 +690,24 @@ private fun <T> TvPosterShelf(
     onItemLongClickOrMenu: ((T) -> Unit)? = null
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            text = title,
-            color = Color.White,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = TvMetrics.SafeHorizontal)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = TvMetrics.SafeHorizontal),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title,
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "${items.size}",
+                color = AppleTvColors.TextSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
         LazyRow(
             modifier = Modifier
                 .focusProperties {
