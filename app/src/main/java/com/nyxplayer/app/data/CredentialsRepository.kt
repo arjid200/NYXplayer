@@ -378,6 +378,16 @@ class CredentialsRepository(context: Context) {
         }
     }
 
+    val liquidGlassEnabledFlow: Flow<Boolean> = appContext.credentialsDataStore.data
+        .catch { e -> if (e is IOException) emit(emptyPreferences()) else throw e }
+        .map { prefs -> prefs[KEY_LIQUID_GLASS_ENABLED] ?: false }
+
+    suspend fun setLiquidGlassEnabled(enabled: Boolean) {
+        appContext.credentialsDataStore.edit { prefs ->
+            prefs[KEY_LIQUID_GLASS_ENABLED] = enabled
+        }
+    }
+
     suspend fun saveCredentials(credentials: UserCredentials) {
         val encoded = withContext(Dispatchers.IO) {
             val plaintext = serializeCredentials(credentials).toByteArray(Charsets.UTF_8)
@@ -450,6 +460,7 @@ class CredentialsRepository(context: Context) {
         private val KEY_PREFERRED_SUBTITLE_LANG = stringPreferencesKey("preferred_subtitle_language")
         private val KEY_FAVORITE_KEYS = stringSetPreferencesKey("favorite_keys")
         private val KEY_WATCHED_KEYS = stringSetPreferencesKey("watched_keys")
+        private val KEY_LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
 
         internal fun serializeCredentials(credentials: UserCredentials): String {
             val props = Properties().apply {

@@ -235,8 +235,41 @@ fun SettingsScreen(
                 )
             }
 
-            // Section 2: ARTWORK & METADATA ENGINE
-            AppleTvSettingsGroup(title = "ARTWORK & METADATA") {
+            // Section 2: APPEARANCE & ARTWORK
+            AppleTvSettingsGroup(title = "APPEARANCE & ARTWORK") {
+                val liquidGlassEnabled by (credentialsRepository?.liquidGlassEnabledFlow
+                    ?: remember { MutableStateFlow(false) })
+                    .collectAsStateWithLifecycle(initialValue = false)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Apple Liquid Glass",
+                            color = AppleTvColors.TextPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "Translucent specular glass surfaces",
+                            color = AppleTvColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = liquidGlassEnabled,
+                        onCheckedChange = { enabled ->
+                            coroutineScope.launch {
+                                credentialsRepository?.setLiquidGlassEnabled(enabled)
+                            }
+                        }
+                    )
+                }
+                AppleTvHairline()
                 AppleTvSettingsSummaryRow(
                     label = "Artwork Engine",
                     value = "Built-In (TMDB + Fanart.tv)",

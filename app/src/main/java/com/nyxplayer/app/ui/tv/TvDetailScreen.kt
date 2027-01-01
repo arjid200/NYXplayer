@@ -83,6 +83,8 @@ import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.ui.ArtworkBackdrop
 import com.nyxplayer.app.ui.formatFileSize
 import com.nyxplayer.app.ui.theme.AppleTvColors
+import com.nyxplayer.app.ui.theme.LocalLiquidGlassEnabled
+import com.nyxplayer.app.ui.theme.liquidGlass
 import com.nyxplayer.app.util.DeviceProfile
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.LinearProgressIndicator
@@ -523,6 +525,7 @@ private fun TvEpisodeRow(
     isWatched: Boolean,
     onPlay: () -> Unit
 ) {
+    val useLiquidGlass = LocalLiquidGlassEnabled.current
     var isFocused by remember { mutableStateOf(false) }
     val bgColor = if (isFocused) Color.White.copy(alpha = 0.20f) else Color(0xFF1A1A1E)
     val borderColor = if (isFocused) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.12f)
@@ -530,9 +533,21 @@ private fun TvEpisodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgColor)
-            .border(2.dp, borderColor, RoundedCornerShape(12.dp))
+            .then(
+                if (useLiquidGlass) {
+                    Modifier.liquidGlass(
+                        shape = RoundedCornerShape(12.dp),
+                        tintColor = if (isFocused) Color(0xFF28344B).copy(alpha = 0.62f) else Color(0xFF1A2233).copy(alpha = 0.42f),
+                        focused = isFocused,
+                        borderWidth = if (isFocused) 2.dp else 1.dp
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(bgColor)
+                        .border(2.dp, borderColor, RoundedCornerShape(12.dp))
+                }
+            )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .onKeyEvent { event ->

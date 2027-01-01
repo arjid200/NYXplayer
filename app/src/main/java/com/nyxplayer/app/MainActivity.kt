@@ -102,7 +102,9 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            NyxTheme {
+            val liquidGlassEnabled by app.credentialsRepository.liquidGlassEnabledFlow
+                .collectAsStateWithLifecycle(initialValue = false)
+            NyxTheme(liquidGlassEnabled = liquidGlassEnabled) {
                 val credentialsLoadState by app.credentialsRepository.credentialsLoadStateFlow
                     .collectAsStateWithLifecycle(initialValue = CredentialsLoadState.Loading)
                 val connectionState by app.tdlibManager.connectionState

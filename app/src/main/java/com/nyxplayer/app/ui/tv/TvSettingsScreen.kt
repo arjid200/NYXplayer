@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Key
@@ -63,6 +64,9 @@ import com.nyxplayer.app.media.MediaGroupingEngine
 import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.ui.formatFileSize
 import com.nyxplayer.app.ui.theme.AppleTvColors
+import com.nyxplayer.app.ui.theme.LocalLiquidGlassEnabled
+import com.nyxplayer.app.ui.theme.liquidGlass
+import androidx.compose.ui.graphics.Brush
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -95,6 +99,9 @@ fun TvSettingsScreen(
     val autoClearWatched by (credentialsRepository?.autoClearWatchedStreamsFlow
         ?: remember { MutableStateFlow(true) })
         .collectAsStateWithLifecycle(initialValue = true)
+    val liquidGlassEnabled by (credentialsRepository?.liquidGlassEnabledFlow
+        ?: remember { MutableStateFlow(false) })
+        .collectAsStateWithLifecycle(initialValue = false)
     val subtitlePrefs by (credentialsRepository?.subtitleAppearanceFlow
         ?: remember { MutableStateFlow(SubtitleAppearancePrefs()) })
         .collectAsStateWithLifecycle(initialValue = SubtitleAppearancePrefs())
@@ -133,10 +140,21 @@ fun TvSettingsScreen(
         }
     }
 
+    val useLiquidGlass = LocalLiquidGlassEnabled.current
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .then(
+                if (useLiquidGlass) {
+                    Modifier.background(
+                        Brush.radialGradient(
+                            colors = listOf(Color(0xFF0E1828), Color(0xFF060910), Color.Black)
+                        )
+                    )
+                } else {
+                    Modifier.background(Color.Black)
+                }
+            )
             .padding(
                 start = TvMetrics.SafeHorizontal,
                 end = TvMetrics.SafeHorizontal,
@@ -185,6 +203,20 @@ fun TvSettingsScreen(
                     actionLabel = "Edit Keys",
                     onClick = onEditKeys,
                     modifier = if (embeddedInTabs) Modifier.focusRequester(firstFocusRequester) else Modifier
+                )
+            }
+
+            item {
+                TvSettingsRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Apple Liquid Glass",
+                    subtitle = "Translucent specular glass surfaces & ambient depth across the app",
+                    actionLabel = if (liquidGlassEnabled) "ON" else "OFF",
+                    onClick = {
+                        coroutineScope.launch {
+                            credentialsRepository?.setLiquidGlassEnabled(!liquidGlassEnabled)
+                        }
+                    }
                 )
             }
 
@@ -438,6 +470,20 @@ fun TvSettingsScreen(
 
             item {
                 TvSettingsRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Apple Liquid Glass",
+                    subtitle = "Translucent specular glass surfaces & ambient depth across the app",
+                    actionLabel = if (liquidGlassEnabled) "ON" else "OFF",
+                    onClick = {
+                        coroutineScope.launch {
+                            credentialsRepository?.setLiquidGlassEnabled(!liquidGlassEnabled)
+                        }
+                    }
+                )
+            }
+
+            item {
+                TvSettingsRow(
                     icon = Icons.Rounded.CleaningServices,
                     title = "Clear Stream Cache",
                     subtitle = "Currently using ${formatFileSize(cacheBytes)}",
@@ -449,6 +495,20 @@ fun TvSettingsScreen(
                         }
                         cacheBytes = 0L
                         Toast.makeText(context, "Stream cache cleared", Toast.LENGTH_SHORT).show()
+                    }
+                )
+            }
+
+            item {
+                TvSettingsRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = "Apple Liquid Glass",
+                    subtitle = "Translucent specular glass surfaces & ambient depth across the app",
+                    actionLabel = if (liquidGlassEnabled) "ON" else "OFF",
+                    onClick = {
+                        coroutineScope.launch {
+                            credentialsRepository?.setLiquidGlassEnabled(!liquidGlassEnabled)
+                        }
                     }
                 )
             }
@@ -541,6 +601,7 @@ private fun TvSettingsRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val useLiquidGlass = LocalLiquidGlassEnabled.current
     var isFocused by remember { mutableStateOf(false) }
     val bgColor = if (isFocused) Color.White.copy(alpha = 0.20f) else Color(0xFF18181C)
     val borderColor = if (isFocused) Color.White.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.12f)
@@ -548,9 +609,21 @@ private fun TvSettingsRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(bgColor)
-            .border(if (isFocused) 2.dp else 0.75.dp, borderColor, RoundedCornerShape(14.dp))
+            .then(
+                if (useLiquidGlass) {
+                    Modifier.liquidGlass(
+                        shape = RoundedCornerShape(14.dp),
+                        tintColor = if (isFocused) Color(0xFF28344B).copy(alpha = 0.62f) else Color(0xFF1A2233).copy(alpha = 0.42f),
+                        focused = isFocused,
+                        borderWidth = if (isFocused) 2.dp else 1.dp
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(bgColor)
+                        .border(if (isFocused) 2.dp else 0.75.dp, borderColor, RoundedCornerShape(14.dp))
+                }
+            )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .onKeyEvent { event ->

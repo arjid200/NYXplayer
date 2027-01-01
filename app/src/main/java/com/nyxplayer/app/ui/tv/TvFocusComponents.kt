@@ -70,6 +70,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.nyxplayer.app.ui.ArtworkBackdrop
 import com.nyxplayer.app.ui.theme.AppleTvColors
+import com.nyxplayer.app.ui.theme.LocalLiquidGlassEnabled
+import com.nyxplayer.app.ui.theme.liquidGlass
 
 /**
  * 1920x1080 @ 320 dpi resolves to 960.dp x 540.dp logical viewport.
@@ -107,6 +109,7 @@ fun TvTopTabBar(
     modifier: Modifier = Modifier,
     tabFocusRequesters: Map<TvTab, FocusRequester> = emptyMap()
 ) {
+    val useLiquidGlass = LocalLiquidGlassEnabled.current
     Box(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center
@@ -114,8 +117,15 @@ fun TvTopTabBar(
         Row(
             modifier = Modifier
                 .height(TvMetrics.TopBarHeight)
-                .background(Color(0xE612141A), CircleShape)
-                .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                .then(
+                    if (useLiquidGlass) {
+                        Modifier.liquidGlass(shape = CircleShape, elevation = 12.dp)
+                    } else {
+                        Modifier
+                            .background(Color(0xE612141A), CircleShape)
+                            .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    }
+                )
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -123,7 +133,8 @@ fun TvTopTabBar(
             val tabs = TvTab.entries
             tabs.forEachIndexed { tabIndex, tab ->
                 val isSelected = tab == currentTab
-                var isFocused by remember { mutableStateOf(false) }
+                val useLiquidGlass = LocalLiquidGlassEnabled.current
+    var isFocused by remember { mutableStateOf(false) }
                 val requester = tabFocusRequesters[tab]
                 val leftTarget = if (tabIndex > 0) tabFocusRequesters[tabs[tabIndex - 1]] else FocusRequester.Cancel
                 val rightTarget = if (tabIndex < tabs.lastIndex) tabFocusRequesters[tabs[tabIndex + 1]] else FocusRequester.Cancel
@@ -226,6 +237,7 @@ fun TvFrostedPillButton(
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null
 ) {
+    val useLiquidGlass = LocalLiquidGlassEnabled.current
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.04f else 1.0f,
@@ -261,9 +273,26 @@ fun TvFrostedPillButton(
                 scaleY = scale
             }
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clip(CircleShape)
-            .background(bgColor)
-            .border(1.5.dp, borderColor, CircleShape)
+            .then(
+                if (useLiquidGlass) {
+                    Modifier.liquidGlass(
+                        shape = CircleShape,
+                        tintColor = when {
+                            isPrimary && isFocused -> Color.White.copy(alpha = 0.94f)
+                            isPrimary -> Color.White.copy(alpha = 0.84f)
+                            isFocused -> Color(0xFF28344B).copy(alpha = 0.62f)
+                            else -> Color(0xFF1A2233).copy(alpha = 0.44f)
+                        },
+                        focused = isFocused,
+                        borderWidth = if (isFocused) 1.5.dp else 1.dp
+                    )
+                } else {
+                    Modifier
+                        .clip(CircleShape)
+                        .background(bgColor)
+                        .border(1.5.dp, borderColor, CircleShape)
+                }
+            )
             .onFocusChanged { isFocused = it.isFocused }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -306,6 +335,7 @@ fun TvPosterCard(
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null
 ) {
+    val useLiquidGlass = LocalLiquidGlassEnabled.current
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.045f else 1.0f,
@@ -374,12 +404,24 @@ fun TvPosterCard(
             modifier = Modifier
                 .width(TvMetrics.PosterWidth)
                 .height(TvMetrics.PosterHeight)
-                .clip(cardShape)
-                .background(Color(0xFF13151C))
-                .border(
-                    width = 2.dp,
-                    color = borderColor,
-                    shape = cardShape
+                .then(
+                    if (useLiquidGlass) {
+                        Modifier.liquidGlass(
+                            shape = cardShape,
+                            tintColor = Color(0xFF131824),
+                            focused = isFocused,
+                            borderWidth = if (isFocused) 2.dp else 1.dp
+                        )
+                    } else {
+                        Modifier
+                            .clip(cardShape)
+                            .background(Color(0xFF13151C))
+                            .border(
+                                width = 2.dp,
+                                color = borderColor,
+                                shape = cardShape
+                            )
+                    }
                 )
         ) {
             ArtworkBackdrop(

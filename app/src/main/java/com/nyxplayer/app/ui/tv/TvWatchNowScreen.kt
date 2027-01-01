@@ -80,6 +80,8 @@ import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.ui.ArtworkBackdrop
 import com.nyxplayer.app.ui.theme.AppleTvColors
+import com.nyxplayer.app.ui.theme.LocalLiquidGlassEnabled
+import com.nyxplayer.app.ui.theme.liquidGlass
 import com.nyxplayer.app.util.DeviceProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -466,13 +468,21 @@ private fun TvHeroShowcase(
         )
     }
 
+    val useLiquidGlass = LocalLiquidGlassEnabled.current
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(TvMetrics.HeroHeight)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color(0xFF0B0D13))
-            .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+            .then(
+                if (useLiquidGlass) {
+                    Modifier.liquidGlass(shape = RoundedCornerShape(20.dp), tintColor = Color(0xFF0E131E))
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color(0xFF0B0D13))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(20.dp))
+                }
+            )
     ) {
         // Full-bleed cinema stage on the right, smoothly blended into obsidian left stage
         Row(modifier = Modifier.fillMaxSize()) {
@@ -601,13 +611,21 @@ private fun TvEmptyHeroBanner(
         is ConnectionState.Error -> connectionState.message
         else -> "Waiting for Telegram connection..."
     }
+    val useLiquidGlass = LocalLiquidGlassEnabled.current
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(210.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color(0xFF14151A))
-            .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+            .then(
+                if (useLiquidGlass) {
+                    Modifier.liquidGlass(shape = RoundedCornerShape(18.dp))
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF14151A))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                }
+            )
             .padding(24.dp),
         contentAlignment = Alignment.CenterStart
     ) {

@@ -3,6 +3,8 @@ package com.nyxplayer.app.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -98,13 +100,18 @@ private val AppleTvDarkColorScheme = darkColorScheme(
     onErrorContainer = NyxColors.OnErrorContainer
 )
 
+val LocalLiquidGlassEnabled = compositionLocalOf { false }
+
 @Composable
 fun NyxTheme(
+    liquidGlassEnabled: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    MaterialTheme(
-        colorScheme = AppleTvDarkColorScheme,
-        typography = AppleTvTypography,
-        content = content
-    )
+    CompositionLocalProvider(LocalLiquidGlassEnabled provides liquidGlassEnabled) {
+        MaterialTheme(
+            colorScheme = AppleTvDarkColorScheme,
+            typography = AppleTvTypography,
+            content = content
+        )
+    }
 }

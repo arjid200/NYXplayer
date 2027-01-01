@@ -100,6 +100,9 @@ import com.nyxplayer.app.tdlib.ConnectionState
 import com.nyxplayer.app.tdlib.ForwardedMediaItem
 import com.nyxplayer.app.ui.formatFileSize
 import com.nyxplayer.app.ui.theme.AppleTvColors
+import com.nyxplayer.app.ui.theme.LocalLiquidGlassEnabled
+import com.nyxplayer.app.ui.theme.liquidGlass
+import androidx.compose.ui.graphics.Brush
 import kotlinx.coroutines.flow.MutableStateFlow
 
 @Composable
@@ -284,10 +287,21 @@ fun TvMainScreen(
             runCatching { homeTabFocus.requestFocus() }
         }
 
+        val useLiquidGlass = LocalLiquidGlassEnabled.current
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .then(
+                    if (useLiquidGlass) {
+                        Modifier.background(
+                            Brush.radialGradient(
+                                colors = listOf(Color(0xFF0E1828), Color(0xFF060910), Color.Black)
+                            )
+                        )
+                    } else {
+                        Modifier.background(Color.Black)
+                    }
+                )
         ) {
             Crossfade(
                 targetState = currentTab,
@@ -461,9 +475,16 @@ fun TvMainScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth(0.46f)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF18191F))
-                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(18.dp))
+                            .then(
+                                if (LocalLiquidGlassEnabled.current) {
+                                    Modifier.liquidGlass(shape = RoundedCornerShape(18.dp))
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Color(0xFF18191F))
+                                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(18.dp))
+                                }
+                            )
                             .padding(22.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -938,12 +959,23 @@ private fun TvSearchTab(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF1A1A1F))
-                    .border(
-                        width = if (searchFocused) 2.dp else 0.75.dp,
-                        color = if (searchFocused) Color.White else Color.White.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(14.dp)
+                    .then(
+                        if (LocalLiquidGlassEnabled.current) {
+                            Modifier.liquidGlass(
+                                shape = RoundedCornerShape(14.dp),
+                                focused = searchFocused,
+                                borderWidth = if (searchFocused) 2.dp else 1.dp
+                            )
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xFF1A1A1F))
+                                .border(
+                                    width = if (searchFocused) 2.dp else 0.75.dp,
+                                    color = if (searchFocused) Color.White else Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                        }
                     )
                     .onFocusChanged { searchFocused = it.isFocused }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
