@@ -13,6 +13,17 @@
 
 ---
 
+## 📲 Download & Install (Android Phone & Google TV)
+
+You don't need Android Studio or Gradle to use NyxPlayer—download the pre-built APK directly from **[GitHub Releases](https://github.com/arjid200/NYXplayer/releases/latest)**:
+
+- **Android Phones / Tablets (Android 7.0+):** Download `NyxPlayer-v1.0.0.apk`, tap to install, and enter your Telegram `API_ID`, `API_HASH`, and Bot Token (or Phone) on the Setup screen.
+- **Google TV / Android TV:** Sideload `NyxPlayer-v1.0.0.apk` via Downloader or `adb install -r NyxPlayer-v1.0.0.apk`.
+
+*(Note: The public Release APK contains **no** pre-baked personal credentials. If you want TMDB posters/Fanart ClearLogos or pre-baked keys, build from source with `secrets.properties`.)*
+
+---
+
 ## ✨ Features
 
 - **📺 Google TV & Android TV First UI**
